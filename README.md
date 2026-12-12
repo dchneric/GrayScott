@@ -8,6 +8,21 @@ at any zoom. A side panel holds the controls.
 It is a single source file with no third-party dependencies: plain Win32 for
 the window and widgets, and OpenGL 3.3 core with a built-in function loader.
 
+## Gallery
+
+Each image shows one built-in pattern with one palette, captured from the app.
+
+| | |
+|---|---|
+| ![Coral growth, Tokyo Night](docs/gallery/coral-growth_tokyo-night.jpg)<br>**Coral growth** · UI · Tokyo Night | ![Mitosis, Catppuccin](docs/gallery/mitosis_catppuccin.jpg)<br>**Mitosis** · UI · Catppuccin Mocha |
+| ![Mazes, black and white](docs/gallery/mazes_black-white.jpg)<br>**Mazes** · Mono · Black & white (sharp edges) | ![Worms, Nord](docs/gallery/worms_nord.jpg)<br>**Worms** · UI · Nord |
+| ![Spiral waves, Synthwave](docs/gallery/spiral-waves_synthwave.jpg)<br>**Spiral waves** · UI · Synthwave | ![U-Skate world, Mint](docs/gallery/u-skate_mint-light.jpg)<br>**U-Skate world** · Light · Mint |
+| ![Negative bubbles, Inferno](docs/gallery/negative-bubbles_inferno.jpg)<br>**Negative bubbles** · Science · Inferno | ![My pattern, Neon](docs/gallery/my-pattern_neon.jpg)<br>**My pattern** · Science · Neon |
+| ![Fingerprint whorls, ink and paper](docs/gallery/fingerprint-whorls_ink-paper.jpg)<br>**Wall · Fingerprint whorls** · Mono · Ink & paper (sharp edges) | ![Tree rings, Sunset](docs/gallery/tree-rings_sunset.jpg)<br>**Wall · Tree rings** · UI · Sunset |
+| ![Spiral, Lavender](docs/gallery/spiral_lavender-light.jpg)<br>**Wall · Spiral** · Light · Lavender | ![Zebra stripes, Graphite](docs/gallery/zebra-stripes_graphite.jpg)<br>**Wall · Zebra stripes** · Mono · Graphite |
+| ![Cheetah spots, Peach](docs/gallery/cheetah-spots_peach-light.jpg)<br>**Wall · Cheetah spots** · Light · Peach | ![Pattern map, Magma](docs/gallery/pattern-map_magma.jpg)<br>**Wall · Pattern map (feed × kill)** · Science · Magma |
+| ![Cells to coral, Viridis](docs/gallery/cells-to-coral_viridis.jpg)<br>**Wall · Cells to coral (radial)** · Science · Viridis | ![Size gradient, Material Teal](docs/gallery/size-gradient_material-teal.jpg)<br>**Wall · Size gradient** · UI · Material Teal |
+
 ## Features
 
 - **Screen-shaped grid.** The grid has the monitor's aspect ratio: full screen
@@ -33,7 +48,7 @@ the window and widgets, and OpenGL 3.3 core with a built-in function loader.
   - "Wall" presets in the spirit of Karl Sims' *Reaction-Diffusion Media Wall*
     at the Museum of Science, Boston: fingerprint whorls, tree rings, sunburst
     rays, spirals, zebra stripes, brain coral, cheetah spots and a feed × kill
-    pattern map
+    pattern map (see [Credits](#credits) for what this means)
 - **Pattern controls.**
   - Feed, kill, size, diffusion rates, time step and steps per frame
   - Orientation: linear, concentric or random-swirl anisotropic diffusion, with
@@ -104,3 +119,24 @@ reaction is slowed by `√(1 − a)` to keep the overall scale steady.
 - **Pattern map:** feed rises from bottom to top. Kill spans a band around the
   saddle-node curve `k = √F / 2 − F`.
 - **Blends:** feed and kill cross-fade towards the pattern chosen in *Blend to*.
+
+## Credits
+
+**Karl Sims.** The "Wall" presets and the Size, Orientation and Variation
+controls follow ideas that Karl Sims describes for his
+[Reaction-Diffusion Media Wall](https://www.karlsims.com/rd-exhibit.html),
+his [RD Tool](https://www.karlsims.com/rdtool-help.html) and his
+[reaction-diffusion tutorial](https://www.karlsims.com/rd.html):
+
+- a feed × kill pattern map
+- a size control that changes diffusion relative to reaction
+- orientation by anisotropic diffusion: random, radial or linear
+- natural-pattern presets such as fingerprints, tree rings, brain coral and
+  cheetah spots
+
+This project shares no code with those works. Those pages give no settings
+for the wall's presets, so every preset value here was chosen for this app.
+The map warping and the colour palettes are this app's own too.
+
+**Parameter sets.** The classic parameter sets come from the Gray-Scott
+literature: Pearson (1993) and Munafo's *xmorphia* map.

@@ -163,7 +163,7 @@ uniform float F, K, Du, Dv, dt, size, sizeVar;
 uniform vec2 FK2;          // second pattern for the blend variations
 uniform int variation;     // 0 none, 1 feed x kill map, 2 radial blend, 3 horizontal blend
 uniform vec3 brush;        // xy = centre (uv), z = radius (fraction of grid height)
-uniform int brushMode;     // 0 none, 1 add V, 2 erase
+uniform int brushMode;     // 0 none, 1 add V (U = V = 0.5), 2 erase
 uniform int useField;      // 0 when there is no orientation field
 vec2 at(int x, int y) { return texelFetch(state, ivec2(x, y), 0).rg; }
 void main() {
@@ -212,7 +212,7 @@ void main() {
         o2 -= floor(o2 + 0.5);   // shortest toroidal offset
         o2.x *= aspect;
         float w = 1.0 - smoothstep(brush.z * 0.6, brush.z, length(o2));
-        if (brushMode == 1) { nu = mix(nu, 0.5, w); nv = mix(nv, 0.25, w); }
+        if (brushMode == 1) { nu = mix(nu, 0.5, w); nv = mix(nv, 0.5, w); }
         else                { nu = mix(nu, 1.0, w); nv = mix(nv, 0.0,  w); }
     }
     o = vec4(clamp(nu, 0.0, 1.0), clamp(nv, 0.0, 1.0), 0.0, 1.0);
@@ -273,7 +273,7 @@ void main() {
 // ---------------------------------------------------------------------------
 enum Orient { OR_NONE, OR_LINEAR, OR_CONCENTRIC, OR_RANDOM };
 enum Variation { VAR_NONE, VAR_MAP, VAR_RADIAL, VAR_HORIZONTAL };
-enum Seed { SEED_SPOTS, SEED_CENTRE, SEED_RING, SEED_NOISE, SEED_EMPTY };
+enum Seed { SEED_SPOTS, SEED_CENTRE, SEED_RING, SEED_NOISE, SEED_SPIRAL, SEED_EMPTY };
 
 // Fields after F, K are optional. steps 0 keeps Steps/frame; seed -1 keeps the seed mode.
 struct Preset {
@@ -300,7 +300,7 @@ static const Preset kPresets[] = {
     {L"Chaos and holes", 0.0340f, 0.0560f},
     {L"Moving spots", 0.0140f, 0.0540f},
     {L"Spots and loops", 0.0180f, 0.0510f},
-    {L"Spiral waves", 0.0140f, 0.0450f},
+    {L"Spiral waves", 0.0140f, 0.0450f, 1, 1, .5f, 1, 0, OR_NONE, 0.6f, 0, VAR_NONE, -1, 0, SEED_SPIRAL},
     {L"U-Skate world", 0.0620f, 0.06093f},
     {L"Negative bubbles", 0.0980f, 0.0555f},
     // Natural patterns in the style of the Museum of Science media wall:
@@ -580,6 +580,10 @@ static void BuildRamp() {
 // ---------------------------------------------------------------------------
 // Seeding
 // ---------------------------------------------------------------------------
+// Seeded cells get U = 0.5, V = 0.5. V = 0.25 decays at high feed (worms,
+// negative bubbles), where U*V^2 < (F + k)*V.
+static const float kSeedV = 0.5f;
+
 static void SetCell(std::vector<float>& d, int x, int y, float u, float v) {
     x = (x % g.gw + g.gw) % g.gw;
     y = (y % g.gh + g.gh) % g.gh;
@@ -593,7 +597,7 @@ static void SeedDisk(std::vector<float>& d, float cx, float cy, float r) {
     int R = (int)std::ceil(r);
     for (int dy = -R; dy <= R; ++dy)
         for (int dx = -R; dx <= R; ++dx)
-            if (dx * dx + dy * dy <= r * r) SetCell(d, (int)cx + dx, (int)cy + dy, 0.5f + N(g.rng), 0.25f + N(g.rng));
+            if (dx * dx + dy * dy <= r * r) SetCell(d, (int)cx + dx, (int)cy + dy, 0.5f + N(g.rng), kSeedV + N(g.rng));
 }
 
 // Seeds must be comparable to the pattern's feature size or they fade away:
@@ -619,7 +623,7 @@ static void SeedState(int mode) {
     case SEED_CENTRE: {
         int s = (int)(9 * sz);
         for (int y = -s; y < s; ++y)
-            for (int x = -s; x < s; ++x) SetCell(d, W / 2 + x, H / 2 + y, 0.5f, 0.25f);
+            for (int x = -s; x < s; ++x) SetCell(d, W / 2 + x, H / 2 + y, 0.5f, kSeedV);
         break;
     }
     case SEED_RING: {
@@ -628,7 +632,7 @@ static void SeedState(int mode) {
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x)
                 if (std::fabs(std::hypot(x - W * 0.5f, y - H * 0.5f) - r0) < w)
-                    SetCell(d, x, y, 0.5f + N(g.rng), 0.25f + N(g.rng));
+                    SetCell(d, x, y, 0.5f + N(g.rng), kSeedV + N(g.rng));
         break;
     }
     case SEED_NOISE: {
@@ -637,7 +641,27 @@ static void SeedState(int mode) {
             for (int x = 0; x < W; x += b)
                 if (U(g.rng) < 0.15f)
                     for (int yy = y; yy < std::min(H, y + b); ++yy)
-                        for (int xx = x; xx < std::min(W, x + b); ++xx) SetCell(d, xx, yy, 0.5f, 0.25f);
+                        for (int xx = x; xx < std::min(W, x + b); ++xx) SetCell(d, xx, yy, 0.5f, kSeedV);
+        break;
+    }
+    case SEED_SPIRAL: {
+        // Broken wave segments: an excited band with depleted substrate (U low)
+        // on one side, so each front travels one way and its free ends curl
+        // into spirals. Needed in excitable regimes, where closed fronts annihilate.
+        int count = std::max(3, W * H / 150000);
+        float len = H * 0.22f, w = 2.0f * sz, back = 14.0f * sz;
+        for (int k = 0; k < count; ++k) {
+            float cx = U(g.rng) * W, cy = U(g.rng) * H, a = U(g.rng) * 6.2831853f;
+            float dx = std::cos(a), dy = std::sin(a);
+            int R = (int)(len + back + w) + 1;
+            for (int y = -R; y <= R; ++y)
+                for (int x = -R; x <= R; ++x) {
+                    float s = x * dx + y * dy, t = -x * dy + y * dx;
+                    if (s < 0 || s > len) continue;
+                    if (std::fabs(t) < w) SetCell(d, (int)cx + x, (int)cy + y, 0.5f, kSeedV);
+                    else if (t < -w && t > -w - back) SetCell(d, (int)cx + x, (int)cy + y, 0.15f, 0.0f);
+                }
+        }
         break;
     }
     default: break;
@@ -1031,7 +1055,7 @@ static void CreateWidgets() {
     }
     SendMessageW(g.gridCombo, CB_SETCURSEL, g.gridDiv, 0);
     g.seedCombo = MakeCombo(L"Seed", x, y, w, ID_SEED,
-                            {L"Random spots", L"Centre seed", L"Ring", L"Noise", L"Empty"}, g.seedMode);
+                            {L"Random spots", L"Centre seed", L"Ring", L"Noise", L"Spiral seeds", L"Empty"}, g.seedMode);
     MakeSlider(SL_BRUSH, x, y, w);
     int bw = (w - 12) / 3;
     MakeCtl(L"BUTTON", L"Reset", BS_PUSHBUTTON | WS_TABSTOP, x, y + 2, bw, 28, ID_RESET);
