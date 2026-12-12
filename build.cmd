@@ -1,7 +1,7 @@
 @echo off
-rem Builds GrayScott3D.exe (Debug and Release) with the Visual Studio C++ toolchain.
+rem Builds GrayScott.exe (Debug and Release) with the Visual Studio C++ toolchain.
 rem Usage: build.cmd [Debug|Release]   (no argument builds both)
-rem Outputs: bin\Debug\GrayScott3D.exe and bin\Release\GrayScott3D.exe
+rem Outputs: bin\Debug\GrayScott.exe and bin\Release\GrayScott.exe
 rem Intermediates: obj\<Configuration>\
 setlocal
 set "ROOT=%~dp0"
@@ -23,6 +23,6 @@ set "OUT=%ROOT%\bin\%1"
 set "OBJ=%ROOT%\obj\%1"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OBJ%" mkdir "%OBJ%"
-cl /nologo /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" "%ROOT%\main.cpp" /Fe"%OUT%\GrayScott3D.exe" /link /SUBSYSTEM:WINDOWS /PDB:"%OBJ%\GrayScott3D.pdb" %~3 || exit /b 1
-echo Built %1: %OUT%\GrayScott3D.exe
+cl /nologo /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" "%ROOT%\main.cpp" /Fe"%OUT%\GrayScott.exe" /link /SUBSYSTEM:WINDOWS /PDB:"%OBJ%\GrayScott.pdb" %~3 || exit /b 1
+echo Built %1: %OUT%\GrayScott.exe
 exit /b 0

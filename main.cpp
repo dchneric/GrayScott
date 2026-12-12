@@ -1,24 +1,31 @@
-﻿// Gray-Scott reaction-diffusion in 3D
+// Gray-Scott reaction-diffusion, 2D, drawn directly by fragment shaders.
 // Win32 + OpenGL 3.3 core, no third-party dependencies.
 //
-// The simulation runs on the GPU (ping-pong RG32F textures, 9-point Laplacian,
-// toroidal wrap). The V concentration is shown either as a flat 2D image
-// (pan/zoom, optional tiling and embossed relief) or as a lit, colour-mapped
-// 3D plane, torus or sphere. A native Win32 side panel holds the widgets.
+// The simulation runs on the GPU (ping-pong RG32F textures, 9-point Laplacian
+// with optional anisotropic diffusion, toroidal wrap) on a grid with the
+// monitor's aspect ratio: full screen resolution or an integer fraction of it.
+// Feed/kill, pattern size and diffusion direction can vary across the grid,
+// in the spirit of Karl Sims' Reaction-Diffusion Media Wall (Museum of
+// Science, Boston). The display pass samples V with a cubic B-spline, maps it
+// through a 256-entry colour ramp (smooth, or an anti-aliased threshold) and
+// can add an embossed relief. A native Win32 side panel holds the widgets.
 //
-// Mouse: left-drag orbit (3D) / pan (2D), wheel zoom, right-drag paint V,
-// Shift+right-drag erase. Keys: Space pause, R reset, D drops, W wireframe,
-// M 2D/3D, H show/hide panel, F11 full screen, Esc leave full screen.
+// Mouse: left-drag pan, wheel zoom, right-drag paint (Shift erases), Ctrl+left paint.
+// Keys: Space pause, R reset, D drops, V reset view, N/P next/previous pattern,
+// [ ] previous/next palette, S sharp edges, I invert, C hide cursor,
+// H show/hide panel, F11 full screen, Esc leave full screen.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <GL/gl.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <random>
@@ -27,6 +34,7 @@
 
 #pragma comment(lib, "opengl32.lib")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -35,25 +43,17 @@
 // Minimal OpenGL 3.3 loader
 // ---------------------------------------------------------------------------
 typedef char GLchar;
-typedef ptrdiff_t GLsizeiptr;
 
-#define GL_ARRAY_BUFFER 0x8892
-#define GL_ELEMENT_ARRAY_BUFFER 0x8893
-#define GL_STATIC_DRAW 0x88E4
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
 #define GL_COMPILE_STATUS 0x8B81
 #define GL_LINK_STATUS 0x8B82
 #define GL_FRAMEBUFFER 0x8D40
-#define GL_RENDERBUFFER 0x8D41
 #define GL_COLOR_ATTACHMENT0 0x8CE0
-#define GL_DEPTH_ATTACHMENT 0x8D00
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
-#define GL_DEPTH_COMPONENT24 0x81A6
 #define GL_TEXTURE0 0x84C0
 #define GL_RG 0x8227
 #define GL_RG32F 0x8230
-#define GL_RGBA32F 0x8814
 #define GL_CLAMP_TO_EDGE 0x812F
 
 #define WGL_CONTEXT_MAJOR_VERSION_ARB 0x2091
@@ -61,44 +61,31 @@ typedef ptrdiff_t GLsizeiptr;
 #define WGL_CONTEXT_PROFILE_MASK_ARB 0x9126
 #define WGL_CONTEXT_CORE_PROFILE_BIT_ARB 0x0001
 
-#define GL_FUNCS(X)                                                                                   \
-    X(void, glGenBuffers, (GLsizei n, GLuint * b))                                                    \
-    X(void, glBindBuffer, (GLenum t, GLuint b))                                                       \
-    X(void, glBufferData, (GLenum t, GLsizeiptr s, const void* d, GLenum u))                          \
-    X(void, glDeleteBuffers, (GLsizei n, const GLuint* b))                                            \
-    X(void, glGenVertexArrays, (GLsizei n, GLuint * a))                                               \
-    X(void, glBindVertexArray, (GLuint a))                                                            \
-    X(void, glDeleteVertexArrays, (GLsizei n, const GLuint* a))                                       \
-    X(void, glEnableVertexAttribArray, (GLuint i))                                                    \
-    X(void, glVertexAttribPointer, (GLuint i, GLint s, GLenum t, GLboolean n, GLsizei st, const void* p)) \
-    X(GLuint, glCreateShader, (GLenum t))                                                             \
-    X(void, glShaderSource, (GLuint s, GLsizei c, const GLchar* const* str, const GLint* len))        \
-    X(void, glCompileShader, (GLuint s))                                                              \
-    X(void, glGetShaderiv, (GLuint s, GLenum p, GLint * v))                                           \
-    X(void, glGetShaderInfoLog, (GLuint s, GLsizei m, GLsizei * l, GLchar * log))                     \
-    X(GLuint, glCreateProgram, (void))                                                                \
-    X(void, glAttachShader, (GLuint p, GLuint s))                                                     \
-    X(void, glLinkProgram, (GLuint p))                                                                \
-    X(void, glGetProgramiv, (GLuint p, GLenum e, GLint * v))                                          \
-    X(void, glGetProgramInfoLog, (GLuint p, GLsizei m, GLsizei * l, GLchar * log))                    \
-    X(void, glDeleteShader, (GLuint s))                                                               \
-    X(void, glUseProgram, (GLuint p))                                                                 \
-    X(GLint, glGetUniformLocation, (GLuint p, const GLchar* n))                                       \
-    X(void, glUniform1i, (GLint l, GLint v))                                                          \
-    X(void, glUniform1f, (GLint l, GLfloat v))                                                        \
-    X(void, glUniform2f, (GLint l, GLfloat a, GLfloat b))                                             \
-    X(void, glUniform3f, (GLint l, GLfloat a, GLfloat b, GLfloat c))                                  \
-    X(void, glUniformMatrix4fv, (GLint l, GLsizei c, GLboolean t, const GLfloat* v))                  \
-    X(void, glGenFramebuffers, (GLsizei n, GLuint * f))                                               \
-    X(void, glBindFramebuffer, (GLenum t, GLuint f))                                                  \
-    X(void, glFramebufferTexture2D, (GLenum t, GLenum a, GLenum tt, GLuint tex, GLint lvl))           \
-    X(GLenum, glCheckFramebufferStatus, (GLenum t))                                                   \
-    X(void, glDeleteFramebuffers, (GLsizei n, const GLuint* f))                                       \
-    X(void, glGenRenderbuffers, (GLsizei n, GLuint * r))                                              \
-    X(void, glBindRenderbuffer, (GLenum t, GLuint r))                                                 \
-    X(void, glRenderbufferStorage, (GLenum t, GLenum f, GLsizei w, GLsizei h))                        \
-    X(void, glFramebufferRenderbuffer, (GLenum t, GLenum a, GLenum rt, GLuint r))                     \
-    X(void, glDeleteRenderbuffers, (GLsizei n, const GLuint* r))                                      \
+#define GL_FUNCS(X)                                                                         \
+    X(void, glGenVertexArrays, (GLsizei n, GLuint * a))                                     \
+    X(void, glBindVertexArray, (GLuint a))                                                  \
+    X(GLuint, glCreateShader, (GLenum t))                                                   \
+    X(void, glShaderSource, (GLuint s, GLsizei c, const GLchar* const* str, const GLint* len)) \
+    X(void, glCompileShader, (GLuint s))                                                    \
+    X(void, glGetShaderiv, (GLuint s, GLenum p, GLint * v))                                 \
+    X(void, glGetShaderInfoLog, (GLuint s, GLsizei m, GLsizei * l, GLchar * log))           \
+    X(GLuint, glCreateProgram, (void))                                                      \
+    X(void, glAttachShader, (GLuint p, GLuint s))                                           \
+    X(void, glLinkProgram, (GLuint p))                                                      \
+    X(void, glGetProgramiv, (GLuint p, GLenum e, GLint * v))                                \
+    X(void, glGetProgramInfoLog, (GLuint p, GLsizei m, GLsizei * l, GLchar * log))          \
+    X(void, glDeleteShader, (GLuint s))                                                     \
+    X(void, glUseProgram, (GLuint p))                                                       \
+    X(GLint, glGetUniformLocation, (GLuint p, const GLchar* n))                             \
+    X(void, glUniform1i, (GLint l, GLint v))                                                \
+    X(void, glUniform1f, (GLint l, GLfloat v))                                              \
+    X(void, glUniform2f, (GLint l, GLfloat a, GLfloat b))                                   \
+    X(void, glUniform3f, (GLint l, GLfloat a, GLfloat b, GLfloat c))                        \
+    X(void, glGenFramebuffers, (GLsizei n, GLuint * f))                                     \
+    X(void, glBindFramebuffer, (GLenum t, GLuint f))                                        \
+    X(void, glFramebufferTexture2D, (GLenum t, GLenum a, GLenum tt, GLuint tex, GLint lvl)) \
+    X(GLenum, glCheckFramebufferStatus, (GLenum t))                                         \
+    X(void, glDeleteFramebuffers, (GLsizei n, const GLuint* f))                             \
     X(void, glActiveTexture, (GLenum t))
 
 #define X(ret, name, args)                   \
@@ -111,7 +98,7 @@ typedef HGLRC(WINAPI* PFN_wglCreateContextAttribsARB)(HDC, HGLRC, const int*);
 typedef BOOL(WINAPI* PFN_wglSwapIntervalEXT)(int);
 
 static void Fail(const std::string& msg) {
-    MessageBoxA(nullptr, msg.c_str(), "Gray-Scott 3D", MB_ICONERROR | MB_OK);
+    MessageBoxA(nullptr, msg.c_str(), "Gray-Scott", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 }
 
@@ -123,232 +110,267 @@ static void* GetGLProc(const char* name) {
 }
 
 static void LoadGL() {
-#define X(ret, name, args)                                         \
-    name = (PFN_##name)GetGLProc(#name);                           \
+#define X(ret, name, args)                               \
+    name = (PFN_##name)GetGLProc(#name);                 \
     if (!name) Fail(std::string("Missing OpenGL function: ") + #name);
     GL_FUNCS(X)
 #undef X
 }
 
 // ---------------------------------------------------------------------------
-// Small math helpers
-// ---------------------------------------------------------------------------
-struct V3 { float x, y, z; };
-static V3 Sub(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-static V3 Cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-static float Dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static V3 Norm(V3 a) { float l = std::sqrt(Dot(a, a)); return {a.x / l, a.y / l, a.z / l}; }
-
-struct M4 { float m[16]; };
-static M4 Mul(const M4& a, const M4& b) {
-    M4 r{};
-    for (int c = 0; c < 4; ++c)
-        for (int row = 0; row < 4; ++row) {
-            float s = 0;
-            for (int k = 0; k < 4; ++k) s += a.m[k * 4 + row] * b.m[c * 4 + k];
-            r.m[c * 4 + row] = s;
-        }
-    return r;
-}
-static M4 Perspective(float fovy, float aspect, float n, float f) {
-    M4 r{};
-    float t = 1.0f / std::tan(fovy * 0.5f);
-    r.m[0] = t / aspect;
-    r.m[5] = t;
-    r.m[10] = (f + n) / (n - f);
-    r.m[11] = -1.0f;
-    r.m[14] = 2.0f * f * n / (n - f);
-    return r;
-}
-static M4 LookAt(V3 eye, V3 ctr, V3 up) {
-    V3 f = Norm(Sub(ctr, eye)), s = Norm(Cross(f, up)), u = Cross(s, f);
-    M4 r{};
-    r.m[0] = s.x; r.m[4] = s.y; r.m[8] = s.z;
-    r.m[1] = u.x; r.m[5] = u.y; r.m[9] = u.z;
-    r.m[2] = -f.x; r.m[6] = -f.y; r.m[10] = -f.z;
-    r.m[12] = -Dot(s, eye); r.m[13] = -Dot(u, eye); r.m[14] = Dot(f, eye); r.m[15] = 1.0f;
-    return r;
-}
-
-// ---------------------------------------------------------------------------
 // Shaders
 // ---------------------------------------------------------------------------
 static const char* kFullscreenVS = R"(#version 330 core
-out vec2 uv;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    uv = p;
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+
+// Per-cell diffusion orientation, stored as strength * (cos 2θ, sin 2θ).
+// The simulation diffuses faster along θ than across it, so stripes follow the field.
+static const char* kFieldFS = R"(#version 330 core
+out vec4 o;
+uniform vec2 grid;
+uniform int mode;          // 0 none, 1 linear, 2 concentric, 3 random swirl
+uniform float strength, angle, seed;
+float hash(vec2 i) { return fract(sin(dot(i, vec2(127.1, 311.7)) + seed * 91.7) * 43758.5453); }
+float pnoise(vec2 x, vec2 per) {   // value noise that tiles with period 'per'
+    vec2 i = floor(x), f = x - i, u = f * f * (3.0 - 2.0 * f);
+    float a = hash(mod(i, per)), b = hash(mod(i + vec2(1, 0), per));
+    float c = hash(mod(i + vec2(0, 1), per)), d = hash(mod(i + vec2(1, 1), per));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+void main() {
+    vec2 uv = gl_FragCoord.xy / grid;
+    vec2 q = (uv - 0.5) * vec2(grid.x / grid.y, 1.0);
+    float th = angle, a = strength;
+    if (mode == 0) a = 0.0;
+    else if (mode == 2) { th += atan(q.y, q.x) + 1.5707963; a *= smoothstep(0.0, 0.03, length(q)); }
+    else if (mode == 3) {
+        vec2 per = max(vec2(1.0), floor(vec2(3.0 * grid.x / grid.y, 3.0) + 0.5));
+        float n = 0.65 * pnoise(uv * per, per) + 0.35 * pnoise(uv * per * 2.0, per * 2.0);
+        th += 9.42477796 * n;
+    }
+    o = vec4(a * cos(2.0 * th), a * sin(2.0 * th), 0.0, 1.0);
 })";
 
 // One explicit-Euler Gray-Scott step. R = U, G = V.
 static const char* kSimFS = R"(#version 330 core
 out vec4 o;
 uniform sampler2D state;
-uniform float F, K, Du, Dv, dt;
-uniform vec3 brush;      // xy = centre (uv), z = radius (uv)
-uniform int brushMode;   // 0 none, 1 add V, 2 erase
-vec2 at(ivec2 p, ivec2 n) { return texelFetch(state, (p + n) % n, 0).rg; }
+uniform sampler2D field;
+uniform float F, K, Du, Dv, dt, size, sizeVar;
+uniform vec2 FK2;          // second pattern for the blend variations
+uniform int variation;     // 0 none, 1 feed x kill map, 2 radial blend, 3 horizontal blend
+uniform vec3 brush;        // xy = centre (uv), z = radius (fraction of grid height)
+uniform int brushMode;     // 0 none, 1 add V, 2 erase
+uniform int useField;      // 0 when there is no orientation field
+vec2 at(int x, int y) { return texelFetch(state, ivec2(x, y), 0).rg; }
 void main() {
     ivec2 n = textureSize(state, 0);
     ivec2 p = ivec2(gl_FragCoord.xy);
-    vec2 c = at(p, n);
-    vec2 lap = -c
-        + 0.20 * (at(p + ivec2( 1, 0), n) + at(p + ivec2(-1, 0), n) + at(p + ivec2(0,  1), n) + at(p + ivec2(0, -1), n))
-        + 0.05 * (at(p + ivec2( 1, 1), n) + at(p + ivec2(-1, 1), n) + at(p + ivec2(1, -1), n) + at(p + ivec2(-1, -1), n));
-    float u = c.r, v = c.g, r = u * v * v;
-    float nu = u + dt * (Du * lap.r - r + F * (1.0 - u));
-    float nv = v + dt * (Dv * lap.g + r - (F + K) * v);
+    // Toroidal neighbours without a modulo per fetch.
+    int x0 = p.x == 0 ? n.x - 1 : p.x - 1, x1 = p.x == n.x - 1 ? 0 : p.x + 1;
+    int y0 = p.y == 0 ? n.y - 1 : p.y - 1, y1 = p.y == n.y - 1 ? 0 : p.y + 1;
+    vec2 c = at(p.x, p.y);
+    vec2 l = at(x0, p.y), r = at(x1, p.y), d = at(p.x, y0), u = at(p.x, y1);
+    vec2 ld = at(x0, y0), rd = at(x1, y0), lu = at(x0, y1), ru = at(x1, y1);
+    vec2 lap = -c + 0.2 * (l + r + d + u) + 0.05 * (ld + rd + lu + ru);   // ~0.3 * Laplacian
+    // Anisotropy: diffusion across θ is reduced by the strength a, so the
+    // pattern is stretched along θ by 1/sqrt(1-a) relative to across it and
+    // stripes line up with the field. The reaction is slowed by sqrt(1-a) to
+    // keep the overall pattern scale roughly unchanged.
+    vec2 orient = useField == 1 ? texelFetch(field, p, 0).rg : vec2(0.0);
+    float a = length(orient);
+    float aniso = 1.0;
+    if (a > 0.0) {
+        vec2 xx = l + r - 2.0 * c, yy = d + u - 2.0 * c, xy = 0.25 * (ru - lu - rd + ld);
+        vec2 along = 0.5 * a * (xx + yy) + 0.5 * orient.x * (xx - yy) + orient.y * xy;   // a * d²/ds² along θ
+        lap = (1.0 - a) * lap + 0.3 * along;
+        aniso = sqrt(1.0 - a);
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(n);
+    float aspect = float(n.x) / float(n.y);
+    float rad = length((uv - 0.5) * vec2(aspect, 1.0));
+    float f = F, k = K;
+    if (variation == 1) {
+        // Feed rises bottom to top; kill spans a band around the saddle-node
+        // curve k = sqrt(F)/2 - F, where the interesting patterns live. The
+        // band narrows at high feed, like the warped map on the exhibit.
+        f = mix(0.008, 0.100, uv.y);
+        k = 0.5 * sqrt(f) - f + (uv.x - 0.45) * mix(0.020, 0.007, uv.y);
+    }
+    else if (variation == 2) { float t = smoothstep(0.10, 0.42, rad); f = mix(F, FK2.x, t); k = mix(K, FK2.y, t); }
+    else if (variation == 3) { float t = 0.5 - 0.5 * cos(6.2831853 * uv.x); f = mix(F, FK2.x, t); k = mix(K, FK2.y, t); }
+    float s = max(0.45, size * exp2(sizeVar * (2.0 * rad - 0.5)));
+    float rf = aniso / (s * s);   // slower reaction relative to diffusion = larger pattern
+    float cu = c.r, cv = c.g, rr = cu * cv * cv;
+    float nu = cu + dt * (Du * lap.r + rf * (-rr + f * (1.0 - cu)));
+    float nv = cv + dt * (Dv * lap.g + rf * (rr - (f + k) * cv));
     if (brushMode != 0) {
-        vec2 uv = (vec2(p) + 0.5) / vec2(n);
-        vec2 d = uv - brush.xy;
-        d -= floor(d + 0.5);   // shortest toroidal offset
-        float w = 1.0 - smoothstep(brush.z * 0.6, brush.z, length(d));
+        vec2 o2 = uv - brush.xy;
+        o2 -= floor(o2 + 0.5);   // shortest toroidal offset
+        o2.x *= aspect;
+        float w = 1.0 - smoothstep(brush.z * 0.6, brush.z, length(o2));
         if (brushMode == 1) { nu = mix(nu, 0.5, w); nv = mix(nv, 0.25, w); }
         else                { nu = mix(nu, 1.0, w); nv = mix(nv, 0.0,  w); }
     }
     o = vec4(clamp(nu, 0.0, 1.0), clamp(nv, 0.0, 1.0), 0.0, 1.0);
 })";
 
-static const char* kBackgroundFS = R"(#version 330 core
-in vec2 uv;
+// Display: every screen pixel samples V directly (no mesh) with a cubic
+// B-spline built from four bilinear taps, so edges stay smooth at any zoom.
+static const char* kViewFS = R"(#version 330 core
 out vec4 o;
-void main() {
-    vec3 top = vec3(0.13, 0.15, 0.20), bottom = vec3(0.025, 0.028, 0.04);
-    vec3 c = mix(bottom, top, uv.y);
-    c *= 1.0 - 0.45 * dot(uv - 0.5, uv - 0.5);
-    o = vec4(c, 1.0);
-})";
-
-static const char* kSurfaceVS = R"(#version 330 core
-layout(location = 0) in vec2 aUV;
 uniform sampler2D state;
-uniform mat4 viewProj;
-uniform float height;
-uniform int shape;       // 0 plane, 1 torus, 2 sphere
-out vec3 wPos;
-out vec3 wNrm;
-out float vVal;
-out vec2 vUV;
-const float PI = 3.14159265;
-float field(vec2 uv) { return texture(state, uv).g; }
-vec3 surf(vec2 uv) {
-    float d = field(uv) * height;
-    if (shape == 0) return vec3((uv.x - 0.5) * 2.4, d, (uv.y - 0.5) * 2.4);
-    if (shape == 1) {
-        float th = uv.x * 2.0 * PI, ph = uv.y * 2.0 * PI;
-        float R = 1.0, r = 0.42 + d;
-        return vec3((R + r * cos(ph)) * cos(th), r * sin(ph), (R + r * cos(ph)) * sin(th));
+uniform sampler2D ramp;
+uniform vec2 viewSize, center;   // center in uv
+uniform float scale;             // screen pixels per grid cell
+uniform int tile, smoothMode, sharp, invert;
+uniform float level, contrast, relief, spec, size;
+uniform vec3 lightDir, bg;
+vec2 grid;
+float bilin(vec2 cell) { return texture(state, cell / grid).g; }
+float field(vec2 cell) {
+    if (smoothMode == 0) return bilin(cell);
+    vec2 t = cell - 0.5, i = floor(t), f = t - i;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    vec2 w3 = f3 / 6.0;
+    vec2 g0 = w0 + w1, g1 = w2 + w3;
+    vec2 p0 = i - 0.5 + w1 / g0, p1 = i + 1.5 + w3 / g1;
+    return g0.y * (g0.x * bilin(p0) + g1.x * bilin(vec2(p1.x, p0.y)))
+         + g1.y * (g0.x * bilin(vec2(p0.x, p1.y)) + g1.x * bilin(p1));
+}
+void main() {
+    grid = vec2(textureSize(state, 0));
+    vec2 cell = center * grid + (gl_FragCoord.xy - 0.5 * viewSize) / scale;
+    float v = field(cell);
+    float t;
+    if (sharp == 1) { float w = max(fwidth(v) * 0.75, 1e-5); t = smoothstep(level - w, level + w, v); }
+    else t = clamp(0.5 + (v - level) * contrast * 2.5, 0.0, 1.0);
+    if (invert == 1) t = 1.0 - t;
+    vec3 col = texture(ramp, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
+    if (relief > 0.0005) {
+        // Bilinear central differences: 4 taps instead of 4 more B-spline lookups.
+        float gx = 0.5 * (bilin(cell + vec2(1, 0)) - bilin(cell - vec2(1, 0)));
+        float gy = 0.5 * (bilin(cell + vec2(0, 1)) - bilin(cell - vec2(0, 1)));
+        float k = relief * 60.0 * size;
+        vec3 nrm = normalize(vec3(-gx * k, -gy * k, 1.0));
+        vec3 L = normalize(lightDir);
+        float shade = clamp(0.3 + 0.7 * max(dot(nrm, L), 0.0) / max(L.z, 0.2), 0.0, 1.6);
+        vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+        col = col * shade + vec3(pow(max(dot(nrm, H), 0.0), 56.0) * spec);
     }
-    float th = uv.x * 2.0 * PI, ph = clamp(uv.y, 0.0, 1.0) * PI;
-    float r = 1.0 + d;
-    return vec3(r * sin(ph) * cos(th), r * cos(ph), r * sin(ph) * sin(th));
-}
-void main() {
-    vec2 e = 1.0 / vec2(textureSize(state, 0));
-    vec3 p = surf(aUV);
-    vec3 du = surf(aUV + vec2(e.x, 0.0)) - surf(aUV - vec2(e.x, 0.0));
-    vec3 dv = surf(aUV + vec2(0.0, e.y)) - surf(aUV - vec2(0.0, e.y));
-    vec3 n = cross(dv, du);
-    if (dot(n, n) < 1e-14) n = (shape == 2) ? p : vec3(0.0, 1.0, 0.0);
-    wNrm = normalize(n);
-    wPos = p;
-    vVal = field(aUV);
-    vUV = aUV;
-    gl_Position = viewProj * vec4(p, 1.0);
-})";
-
-// Shared colour ramps, prepended to the surface and 2D fragment shaders.
-static const char* kPaletteGLSL = R"(#version 330 core
-uniform int palette;
-const vec3 P[24] = vec3[24](
-    // Ocean
-    vec3(0.02, 0.05, 0.12), vec3(0.00, 0.30, 0.46), vec3(0.20, 0.76, 0.80), vec3(0.93, 0.98, 1.00),
-    // Magma
-    vec3(0.04, 0.02, 0.09), vec3(0.46, 0.10, 0.46), vec3(0.96, 0.42, 0.22), vec3(1.00, 0.93, 0.62),
-    // Viridis
-    vec3(0.27, 0.00, 0.33), vec3(0.23, 0.32, 0.55), vec3(0.13, 0.66, 0.52), vec3(0.99, 0.91, 0.14),
-    // Coral
-    vec3(0.96, 0.91, 0.82), vec3(0.96, 0.62, 0.46), vec3(0.80, 0.20, 0.26), vec3(0.34, 0.05, 0.15),
-    // Bone
-    vec3(0.07, 0.07, 0.08), vec3(0.34, 0.35, 0.37), vec3(0.70, 0.70, 0.68), vec3(0.98, 0.97, 0.94),
-    // Neon
-    vec3(0.02, 0.00, 0.07), vec3(0.00, 0.50, 0.92), vec3(0.92, 0.12, 0.80), vec3(1.00, 1.00, 0.88));
-vec3 pal(float t) {
-    t = clamp(t, 0.0, 1.0) * 3.0;
-    int i = min(int(t), 2);
-    int b = palette * 4;
-    return mix(P[b + i], P[b + i + 1], smoothstep(0.0, 1.0, t - float(i)));
-}
-)";
-
-static const char* kSurfaceFS = R"(
-in vec3 wPos;
-in vec3 wNrm;
-in float vVal;
-in vec2 vUV;
-out vec4 o;
-uniform vec3 eye;
-uniform vec3 lightDir;
-uniform float spec;
-void main() {
-    vec3 n = normalize(wNrm);
-    vec3 V = normalize(eye - wPos);
-    if (dot(n, V) < 0.0) n = -n;          // two-sided lighting
-    vec3 L = normalize(lightDir);
-    vec3 H = normalize(L + V);
-    float t = clamp(vVal / 0.40, 0.0, 1.0);
-    vec3 base = pal(t);
-    float diff = max(dot(n, L), 0.0);
-    float hemi = 0.5 + 0.5 * n.y;
-    float ao = mix(0.70, 1.0, t);
-    float sp = pow(max(dot(n, H), 0.0), 56.0) * spec;
-    float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0) * 0.22;
-    vec3 col = base * ao * (0.14 + 0.16 * hemi + 0.85 * diff) + vec3(sp) + rim * vec3(0.55, 0.68, 1.0);
+    if (tile == 0 && (any(lessThan(cell, vec2(0.0))) || any(greaterThan(cell, grid)))) col = bg;
     o = vec4(col, 1.0);
 })";
 
-static const char* kPickFS = R"(#version 330 core
-in vec2 vUV;
-out vec4 o;
-void main() { o = vec4(vUV, 0.0, 1.0); })";
+// ---------------------------------------------------------------------------
+// Data: patterns and palettes
+// ---------------------------------------------------------------------------
+enum Orient { OR_NONE, OR_LINEAR, OR_CONCENTRIC, OR_RANDOM };
+enum Variation { VAR_NONE, VAR_MAP, VAR_RADIAL, VAR_HORIZONTAL };
+enum Seed { SEED_SPOTS, SEED_CENTRE, SEED_RING, SEED_NOISE, SEED_EMPTY };
 
-// 2D view: the grid drawn as an image with pan/zoom, optional tiling and
-// optional embossed relief (from the V gradient) controlled by "Height".
-static const char* kFlatFS = R"(
-out vec4 o;
-uniform sampler2D state;
-uniform vec2 viewSize;
-uniform vec2 center;
-uniform float zoom;
-uniform float relief;
-uniform float spec;
-uniform int tile;
-uniform vec3 lightDir;   // z = towards the viewer
-void main() {
-    float s = min(viewSize.x, viewSize.y);
-    vec2 uv = center + (gl_FragCoord.xy - 0.5 * viewSize) / (s * zoom);
-    if (tile == 0 && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)) discard;
-    vec2 e = 1.0 / vec2(textureSize(state, 0));
-    float v = texture(state, uv).g;
-    float gx = (texture(state, uv + vec2(e.x, 0.0)).g - texture(state, uv - vec2(e.x, 0.0)).g) / (2.0 * e.x);
-    float gy = (texture(state, uv + vec2(0.0, e.y)).g - texture(state, uv - vec2(0.0, e.y)).g) / (2.0 * e.y);
-    // Same slope as the 3D height field (2.4 world units across the grid).
-    vec3 n = normalize(vec3(-gx * relief / 2.4, -gy * relief / 2.4, 1.0));
-    vec3 L = normalize(lightDir);
-    float shade = clamp(0.3 + 0.7 * max(dot(n, L), 0.0) / max(L.z, 0.2), 0.0, 1.6);
-    float sp = relief > 0.001 ? pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 56.0) * spec : 0.0;
-    vec3 col = pal(clamp(v / 0.40, 0.0, 1.0)) * shade + vec3(sp);
-    o = vec4(col, 1.0);
-})";
+// Fields after F, K are optional. steps 0 keeps Steps/frame; seed -1 keeps the seed mode.
+struct Preset {
+    const wchar_t* name;
+    float F, K;
+    float size = 1.0f, Du = 1.0f, Dv = 0.5f, dt = 1.0f, steps = 0.0f;
+    int orient = OR_NONE;
+    float strength = 0.6f, dirDeg = 0.0f;
+    int variation = VAR_NONE, blendTo = -1;
+    float sizeVar = 0.0f;
+    int seed = -1;
+};
+static const Preset kPresets[] = {
+    // Classic Gray-Scott regimes (Pearson 1993 / Munafo's xmorphia map).
+    {L"Coral growth", 0.0545f, 0.0620f},
+    {L"Mitosis", 0.0367f, 0.0649f},
+    {L"Fingerprints", 0.0370f, 0.0600f},
+    {L"Solitons", 0.0300f, 0.0620f},
+    {L"Pulsating solitons", 0.0250f, 0.0600f},
+    {L"Worms", 0.0780f, 0.0610f},
+    {L"Mazes", 0.0290f, 0.0570f},
+    {L"Holes", 0.0390f, 0.0580f},
+    {L"Chaos", 0.0260f, 0.0510f},
+    {L"Chaos and holes", 0.0340f, 0.0560f},
+    {L"Moving spots", 0.0140f, 0.0540f},
+    {L"Spots and loops", 0.0180f, 0.0510f},
+    {L"Spiral waves", 0.0140f, 0.0450f},
+    {L"U-Skate world", 0.0620f, 0.06093f},
+    {L"Negative bubbles", 0.0980f, 0.0555f},
+    // Natural patterns in the style of the Museum of Science media wall:
+    // a stripe/spot regime plus pattern size and diffusion orientation.
+    {L"Wall · Fingerprint whorls", 0.0545f, 0.0620f, 1.0f, 1, .5f, 1, 24, OR_RANDOM, 0.9f, 0, VAR_NONE, -1, 0, SEED_NOISE},
+    {L"Wall · Tree rings", 0.0545f, 0.0620f, 1.0f, 1, .5f, 1, 32, OR_CONCENTRIC, 0.92f, 0, VAR_NONE, -1, 0, SEED_NOISE},
+    {L"Wall · Sunburst rays", 0.0545f, 0.0620f, 1.0f, 1, .5f, 1, 32, OR_CONCENTRIC, 0.92f, 90, VAR_NONE, -1, 0, SEED_NOISE},
+    {L"Wall · Spiral", 0.0545f, 0.0620f, 1.0f, 1, .5f, 1, 32, OR_CONCENTRIC, 0.92f, 45, VAR_NONE, -1, 0, SEED_NOISE},
+    {L"Wall · Zebra stripes", 0.0545f, 0.0620f, 1.1f, 1, .5f, 1, 24, OR_LINEAR, 0.92f, 90, VAR_NONE, -1, 0, SEED_NOISE},
+    {L"Wall · Brain coral", 0.0545f, 0.0620f, 1.8f, 1, .5f, 1, 32, OR_NONE, 0.6f, 0, VAR_NONE, -1, 0, SEED_CENTRE},
+    {L"Wall · Cheetah spots", 0.0350f, 0.0650f, 1.5f, 1, .5f, 1, 24, OR_NONE, 0.6f, 0, VAR_NONE, -1, 0, SEED_SPOTS},
+    {L"Wall · Pattern map (feed × kill)", 0.0370f, 0.0600f, 1.0f, 1, .5f, 1, 24, OR_NONE, 0.6f, 0, VAR_MAP, -1, 0, SEED_NOISE},
+    {L"Wall · Cells to coral (radial)", 0.0367f, 0.0649f, 1.2f, 1, .5f, 1, 24, OR_NONE, 0.6f, 0, VAR_RADIAL, 0, 0, SEED_NOISE},
+    {L"Wall · Size gradient", 0.0545f, 0.0620f, 1.2f, 1, .5f, 1, 24, OR_NONE, 0.6f, 0, VAR_NONE, -1, 1.2f, SEED_NOISE},
+    {L"Wall · Spots to stripes (bands)", 0.0300f, 0.0620f, 1.2f, 1, .5f, 1, 24, OR_NONE, 0.6f, 0, VAR_HORIZONTAL, 2, 0, SEED_NOISE},
+    {L"My pattern", 0.0212f, 0.0526f, 1.0f, 0.60f, 0.39f, 0.56f, 42.0f},
+};
+static const int kPresetCount = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
+
+// Colour ramps: evenly spaced sRGB stops (0xRRGGBB). An empty list is the
+// custom two-colour ramp. 'sharp' palettes switch on the threshold look.
+struct Palette { const wchar_t* name; bool sharp; std::vector<uint32_t> c; };
+static const std::vector<Palette> kPalettes = {
+    {L"UI · Tokyo Night", false, {0x1A1B26, 0x24283B, 0x3D59A1, 0x7AA2F7, 0xBB9AF7, 0xC0CAF5}},
+    {L"UI · Nord", false, {0x2E3440, 0x3B4252, 0x5E81AC, 0x88C0D0, 0xECEFF4}},
+    {L"UI · Dracula", false, {0x282A36, 0x44475A, 0x6272A4, 0xBD93F9, 0xFF79C6, 0xF8F8F2}},
+    {L"UI · Catppuccin Mocha", false, {0x1E1E2E, 0x313244, 0x89B4FA, 0xCBA6F7, 0xF5C2E7, 0xF5E0DC}},
+    {L"UI · Rosé Pine", false, {0x191724, 0x26233A, 0x31748F, 0xEB6F92, 0xF6C177, 0xE0DEF4}},
+    {L"UI · Solarized", false, {0x002B36, 0x073642, 0x268BD2, 0x2AA198, 0xEEE8D5, 0xFDF6E3}},
+    {L"UI · Gruvbox", false, {0x282828, 0x3C3836, 0x458588, 0x98971A, 0xD79921, 0xFBF1C7}},
+    {L"UI · One Dark", false, {0x282C34, 0x3E4451, 0x61AFEF, 0xC678DD, 0xE5C07B}},
+    {L"UI · GitHub Dark", false, {0x0D1117, 0x161B22, 0x1F6FEB, 0x58A6FF, 0xC9D1D9, 0xF0F6FC}},
+    {L"UI · Material Teal", false, {0x263238, 0x00695C, 0x26A69A, 0x80CBC4, 0xE0F2F1}},
+    {L"UI · Synthwave", false, {0x241B2F, 0x495495, 0xF92AAD, 0xFF8B39, 0xFEDE5D}},
+    {L"UI · Sunset", false, {0x0F172A, 0x4C1D95, 0xDB2777, 0xF97316, 0xFDE68A}},
+    {L"UI · Sky", false, {0x0F172A, 0x1E3A8A, 0x0284C7, 0x38BDF8, 0xE0F2FE}},
+    {L"UI · Emerald", false, {0x022C22, 0x065F46, 0x10B981, 0x6EE7B7, 0xECFDF5}},
+    {L"UI · Aurora", false, {0x0B1020, 0x1E3A8A, 0x7C3AED, 0x22D3EE, 0xA3E635}},
+    {L"Light · Paper", false, {0xFAFAF9, 0xE7E5E4, 0xA8A29E, 0x44403C, 0x1C1917}},
+    {L"Light · Lavender", false, {0xFAF5FF, 0xE9D5FF, 0xA78BFA, 0x7C3AED, 0x2E1065}},
+    {L"Light · Mint", false, {0xF0FDF4, 0xBBF7D0, 0x34D399, 0x059669, 0x064E3B}},
+    {L"Light · Peach", false, {0xFFF7ED, 0xFED7AA, 0xFB923C, 0xEA580C, 0x7C2D12}},
+    {L"Light · Sky", false, {0xF0F9FF, 0xBAE6FD, 0x38BDF8, 0x0369A1, 0x0C4A6E}},
+    {L"Science · Viridis", false, {0x440154, 0x3B528B, 0x21918C, 0x5EC962, 0xFDE725}},
+    {L"Science · Inferno", false, {0x000004, 0x420A68, 0x932667, 0xDD513A, 0xFCA50A, 0xFCFFA4}},
+    {L"Science · Magma", false, {0x0A0517, 0x751A75, 0xF56B38, 0xFFED9E}},
+    {L"Science · Ocean", false, {0x050D1F, 0x004D75, 0x33C2CC, 0xEDFAFF}},
+    {L"Science · Coral", false, {0xF5E8D1, 0xF59E75, 0xCC3342, 0x570D26}},
+    {L"Science · Neon", false, {0x050012, 0x0080EB, 0xEB1FCC, 0xFFFFE0}},
+    {L"Mono · Grayscale", false, {0x000000, 0xFFFFFF}},
+    {L"Mono · Graphite", false, {0x1D1D1F, 0x86868B, 0xF5F5F7}},
+    {L"Mono · Black & white", true, {0x000000, 0xFFFFFF}},
+    {L"Mono · Ink & paper", true, {0x1C1917, 0xF5F0E6}},
+    {L"Duo · Blueprint", true, {0x0B3D91, 0xE8F1FF}},
+    {L"Duo · Indigo / amber", false, {0x312E81, 0xFBBF24}},
+    {L"Duo · Teal / coral", false, {0x134E4A, 0xFB7185}},
+    {L"Duo · Two colour (custom)", false, {}},
+};
+static const int kCustomPalette = (int)kPalettes.size() - 1;
+
+static const int kDivs[] = {1, 2, 3, 4, 6, 8};
+static const int kDivCount = (int)(sizeof(kDivs) / sizeof(kDivs[0]));
 
 // ---------------------------------------------------------------------------
 // Application state
 // ---------------------------------------------------------------------------
 enum {
-    ID_PRESET = 100, ID_SURFACE, ID_PALETTE, ID_GRID, ID_SEED,
-    ID_WIRE = 110, ID_PAUSE, ID_TILE,
-    ID_RESET = 120, ID_CLEAR, ID_DROPS, ID_FULLSCREEN,
+    ID_PRESET = 100, ID_ORIENT, ID_VARIATION, ID_BLEND, ID_PALETTE, ID_GRID, ID_SEED,
+    ID_RESEED = 120, ID_SHARP, ID_INVERT, ID_SMOOTH, ID_TILE, ID_HIDECURSOR, ID_PAUSE,
+    ID_COLOR1 = 140, ID_COLOR2, ID_FULLSCREEN, ID_RESETVIEW, ID_RESET, ID_CLEAR, ID_DROPS,
     ID_SLIDER0 = 200,
 };
 
@@ -360,42 +382,51 @@ static struct App {
     bool glReady = false;
     int dpi = 96;
     HFONT font = nullptr, bold = nullptr, title = nullptr;
-    HBRUSH panelBrush = nullptr;
+    HBRUSH panelBrush = nullptr, swatchBrush[2] = {nullptr, nullptr};
     int panelScroll = 0, panelContentH = 0;
     std::vector<HWND> headers;
 
-    // Reaction parameters
-    float F = 0.0545f, K = 0.062f, Du = 1.0f, Dv = 0.5f, dt = 1.0f, steps = 12.0f;
-    // Display parameters
-    float height = 0.25f, rotSpeed = 0.12f, lightAz = 40.0f, spec = 0.55f, brush = 0.025f;
-    int surface = 0, palette = 0, seedMode = 0;
-    bool wire = false, paused = false;
-    bool view2D = false, tile = true;
+    // Pattern
+    float F = 0.0545f, K = 0.062f, size = 1.0f, Du = 1.0f, Dv = 0.5f, dt = 1.0f, steps = 12.0f;
+    int orient = OR_NONE, variation = VAR_NONE, blendTo = 1;
+    float strength = 0.6f, dirDeg = 0.0f, sizeVar = 0.0f;
+    bool reseed = true;
+    // Colour
+    int palette = 0;
+    bool sharp = false, invert = false;
+    float level = 0.2f, contrast = 1.0f;
+    COLORREF color[2] = {RGB(15, 23, 42), RGB(56, 189, 248)};
+    // Display
+    float relief = 0.12f, lightAz = 40.0f, spec = 0.35f;
+    bool smooth = true, tile = true, hideCursor = false;
+    // Simulation
+    float brush = 0.02f;
+    int seedMode = SEED_SPOTS, gridDiv = 2;   // 1/3 of the screen resolution
+    bool paused = false;
+    int monW = 1920, monH = 1080, gw = 960, gh = 540;
+    float noiseSeed = 0.37f;
 
     // Window state
     bool fullscreen = false, panelVisible = true;
     LONG savedStyle = 0;
     WINDOWPLACEMENT savedPlacement = {sizeof(WINDOWPLACEMENT)};
 
-    // Camera / mouse
-    float yaw = 0.6f, pitch = 0.75f, dist = 3.9f;
-    float centerX = 0.5f, centerY = 0.5f, zoom2D = 1.0f;   // 2D view
-    bool orbiting = false, painting = false, erasing = false;
+    // View / mouse
+    float centerX = 0.5f, centerY = 0.5f, zoom = 1.0f;
+    bool panning = false, painting = false, erasing = false;
     int lastX = 0, lastY = 0, mouseX = 0, mouseY = 0;
 
     // GL objects
-    GLuint progSim = 0, progBg = 0, progSurf = 0, progPick = 0, progFlat = 0;
-    GLuint emptyVao = 0, meshVao = 0, meshVbo = 0, meshIbo = 0;
-    GLsizei meshCount = 0;
-    GLuint stateTex[2] = {0, 0}, stateFbo[2] = {0, 0};
-    int cur = 0, N = 256;
-    GLuint pickFbo = 0, pickTex = 0, pickDepth = 0;
-    int pickW = 0, pickH = 0;
+    GLuint progSim = 0, progField = 0, progView = 0, vao = 0;
+    GLuint stateTex[2] = {0, 0}, stateFbo[2] = {0, 0}, fieldTex = 0, fieldFbo = 0, rampTex = 0;
+    int cur = 0;
 
     // Widgets
-    HWND presetCombo = nullptr, surfaceCombo = nullptr, paletteCombo = nullptr, gridCombo = nullptr,
-         seedCombo = nullptr, wireCheck = nullptr, pauseCheck = nullptr, tileCheck = nullptr,
-         fullscreenButton = nullptr, status = nullptr;
+    HWND presetCombo = nullptr, orientCombo = nullptr, variationCombo = nullptr, blendCombo = nullptr,
+         paletteCombo = nullptr, gridCombo = nullptr, seedCombo = nullptr;
+    HWND reseedCheck = nullptr, sharpCheck = nullptr, invertCheck = nullptr, smoothCheck = nullptr,
+         tileCheck = nullptr, cursorCheck = nullptr, pauseCheck = nullptr;
+    HWND swatch[2] = {nullptr, nullptr}, fullscreenButton = nullptr, status = nullptr;
 
     long long stepsDone = 0;
     std::mt19937 rng{std::random_device{}()};
@@ -406,37 +437,33 @@ struct Slider {
     float* value;
     float lo, hi;
     int decimals;
-    bool reaction;
+    bool pattern;   // moving it turns the Pattern combo to "Custom"
     HWND track, label;
 };
 
+enum {
+    SL_F, SL_K, SL_SIZE, SL_DU, SL_DV, SL_DT, SL_STEPS, SL_STRENGTH, SL_DIR, SL_SIZEVAR,
+    SL_LEVEL, SL_CONTRAST, SL_RELIEF, SL_LIGHT, SL_SPEC, SL_BRUSH,
+};
 static Slider gSliders[] = {
     {L"Feed  F", &g.F, 0.0f, 0.10f, 4, true, nullptr, nullptr},
     {L"Kill  k", &g.K, 0.03f, 0.075f, 4, true, nullptr, nullptr},
+    {L"Size", &g.size, 0.5f, 3.0f, 2, true, nullptr, nullptr},
     {L"Diffusion U", &g.Du, 0.10f, 1.0f, 2, true, nullptr, nullptr},
     {L"Diffusion V", &g.Dv, 0.05f, 0.60f, 2, true, nullptr, nullptr},
     {L"Time step", &g.dt, 0.10f, 1.40f, 2, true, nullptr, nullptr},
     {L"Steps / frame", &g.steps, 1.0f, 64.0f, 0, false, nullptr, nullptr},
-    {L"Height", &g.height, 0.0f, 0.60f, 2, false, nullptr, nullptr},
-    {L"Spin speed", &g.rotSpeed, -1.0f, 1.0f, 2, false, nullptr, nullptr},
+    {L"Strength", &g.strength, 0.0f, 0.95f, 2, true, nullptr, nullptr},
+    {L"Direction °", &g.dirDeg, 0.0f, 180.0f, 0, true, nullptr, nullptr},
+    {L"Size variation", &g.sizeVar, -1.5f, 1.5f, 2, true, nullptr, nullptr},
+    {L"Level", &g.level, 0.02f, 0.45f, 3, false, nullptr, nullptr},
+    {L"Contrast", &g.contrast, 0.25f, 4.0f, 2, false, nullptr, nullptr},
+    {L"Relief", &g.relief, 0.0f, 0.60f, 2, false, nullptr, nullptr},
     {L"Light angle", &g.lightAz, 0.0f, 360.0f, 0, false, nullptr, nullptr},
     {L"Specular", &g.spec, 0.0f, 1.50f, 2, false, nullptr, nullptr},
     {L"Brush size", &g.brush, 0.005f, 0.10f, 3, false, nullptr, nullptr},
 };
 static const int kSliderCount = (int)(sizeof(gSliders) / sizeof(gSliders[0]));
-
-struct Preset { const wchar_t* name; float F, K; };
-static const Preset kPresets[] = {
-    {L"Coral growth", 0.0545f, 0.0620f},
-    {L"Mitosis", 0.0367f, 0.0649f},
-    {L"Fingerprints", 0.0370f, 0.0600f},
-    {L"Solitons", 0.0300f, 0.0620f},
-    {L"Chaos", 0.0260f, 0.0510f},
-    {L"Spiral waves", 0.0140f, 0.0450f},
-    {L"Holes", 0.0390f, 0.0580f},
-    {L"Negative bubbles", 0.0980f, 0.0555f},
-};
-static const int kPresetCount = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
 
 static int S(int v) { return MulDiv(v, g.dpi, 96); }
 
@@ -457,9 +484,9 @@ static GLuint CompileShader(GLenum type, const char* src, const char* name) {
     return s;
 }
 
-static GLuint LinkProgram(const char* vs, const std::string& fs, const char* name) {
+static GLuint LinkProgram(const char* vs, const char* fs, const char* name) {
     GLuint v = CompileShader(GL_VERTEX_SHADER, vs, name);
-    GLuint f = CompileShader(GL_FRAGMENT_SHADER, fs.c_str(), name);
+    GLuint f = CompileShader(GL_FRAGMENT_SHADER, fs, name);
     GLuint p = glCreateProgram();
     glAttachShader(p, v);
     glAttachShader(p, f);
@@ -478,259 +505,237 @@ static GLuint LinkProgram(const char* vs, const std::string& fs, const char* nam
 
 static GLint Loc(GLuint p, const char* n) { return glGetUniformLocation(p, n); }
 
-static void BuildMesh(int m) {
-    if (g.meshVao) {
-        glDeleteVertexArrays(1, &g.meshVao);
-        glDeleteBuffers(1, &g.meshVbo);
-        glDeleteBuffers(1, &g.meshIbo);
-    }
-    std::vector<float> verts;
-    verts.reserve((size_t)(m + 1) * (m + 1) * 2);
-    for (int j = 0; j <= m; ++j)
-        for (int i = 0; i <= m; ++i) {
-            verts.push_back(i / (float)m);
-            verts.push_back(j / (float)m);
-        }
-    std::vector<GLuint> idx;
-    idx.reserve((size_t)m * m * 6);
-    for (int j = 0; j < m; ++j)
-        for (int i = 0; i < m; ++i) {
-            GLuint a = j * (m + 1) + i, b = a + 1, c = a + (m + 1), d = c + 1;
-            idx.insert(idx.end(), {a, c, b, b, c, d});
-        }
-    glGenVertexArrays(1, &g.meshVao);
-    glBindVertexArray(g.meshVao);
-    glGenBuffers(1, &g.meshVbo);
-    glBindBuffer(GL_ARRAY_BUFFER, g.meshVbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data(), GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
-    glGenBuffers(1, &g.meshIbo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.meshIbo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * sizeof(GLuint)), idx.data(), GL_STATIC_DRAW);
-    glBindVertexArray(0);
-    g.meshCount = (GLsizei)idx.size();
+static void MakeTarget(GLuint& tex, GLuint& fbo, int w, int h, GLint filter, GLint wrap) {
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, w, h, 0, GL_RG, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        Fail("RG32F render target is not supported by this GPU/driver.");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-static void CreateSim(int n) {
+static void GridSizeFor(int div, int& w, int& h) {
+    GLint maxTex = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    w = std::clamp((g.monW + div / 2) / div, 16, (int)maxTex);
+    h = std::clamp((g.monH + div / 2) / div, 16, (int)maxTex);
+}
+
+// The grid has the monitor's aspect ratio: full resolution / kDivs[divIndex].
+static void CreateSim(int divIndex) {
     if (g.stateTex[0]) {
         glDeleteTextures(2, g.stateTex);
         glDeleteFramebuffers(2, g.stateFbo);
+        glDeleteTextures(1, &g.fieldTex);
+        glDeleteFramebuffers(1, &g.fieldFbo);
     }
-    g.N = n;
+    g.gridDiv = divIndex;
+    GridSizeFor(kDivs[divIndex], g.gw, g.gh);
     g.cur = 0;
-    glGenTextures(2, g.stateTex);
-    glGenFramebuffers(2, g.stateFbo);
-    for (int i = 0; i < 2; ++i) {
-        glBindTexture(GL_TEXTURE_2D, g.stateTex[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, n, n, 0, GL_RG, GL_FLOAT, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glBindFramebuffer(GL_FRAMEBUFFER, g.stateFbo[i]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.stateTex[i], 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            Fail("RG32F render target is not supported by this GPU/driver.");
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    BuildMesh(n);
+    for (int i = 0; i < 2; ++i) MakeTarget(g.stateTex[i], g.stateFbo[i], g.gw, g.gh, GL_LINEAR, GL_REPEAT);
+    MakeTarget(g.fieldTex, g.fieldFbo, g.gw, g.gh, GL_NEAREST, GL_CLAMP_TO_EDGE);
 }
 
 static void UploadState(const std::vector<float>& d) {
     glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g.N, g.N, GL_RG, GL_FLOAT, d.data());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g.gw, g.gh, GL_RG, GL_FLOAT, d.data());
 }
 
-// Paints a seeded disk (U=0.5, V=0.25 with a little noise) into a CPU state buffer.
-static void SeedDisk(std::vector<float>& d, float cx, float cy, float r) {
-    std::uniform_real_distribution<float> U(-0.05f, 0.05f);
-    int n = g.N, R = (int)std::ceil(r);
-    for (int dy = -R; dy <= R; ++dy)
-        for (int dx = -R; dx <= R; ++dx) {
-            if (dx * dx + dy * dy > r * r) continue;
-            int x = (((int)cx + dx) % n + n) % n, y = (((int)cy + dy) % n + n) % n;
-            size_t i = ((size_t)y * n + x) * 2;
-            d[i] = 0.5f + U(g.rng);
-            d[i + 1] = 0.25f + U(g.rng);
+static void BuildRamp() {
+    std::vector<uint32_t> stops = kPalettes[g.palette].c;
+    if (stops.empty())
+        for (COLORREF c : g.color) stops.push_back(((uint32_t)GetRValue(c) << 16) | (GetGValue(c) << 8) | GetBValue(c));
+    unsigned char px[256 * 3];
+    int n = (int)stops.size();
+    for (int i = 0; i < 256; ++i) {
+        float t = i / 255.0f * (n - 1);
+        int k = std::min((int)t, n - 2);
+        float f = t - k;
+        for (int ch = 0; ch < 3; ++ch) {
+            int sh = 16 - 8 * ch;
+            float a = (float)((stops[k] >> sh) & 255), b = (float)((stops[k + 1] >> sh) & 255);
+            px[i * 3 + ch] = (unsigned char)std::lround(a + (b - a) * f);
         }
+    }
+    if (!g.rampTex) {
+        glGenTextures(1, &g.rampTex);
+        glBindTexture(GL_TEXTURE_2D, g.rampTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindTexture(GL_TEXTURE_2D, g.rampTex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 256, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, px);
+}
+
+// ---------------------------------------------------------------------------
+// Seeding
+// ---------------------------------------------------------------------------
+static void SetCell(std::vector<float>& d, int x, int y, float u, float v) {
+    x = (x % g.gw + g.gw) % g.gw;
+    y = (y % g.gh + g.gh) % g.gh;
+    size_t i = ((size_t)y * g.gw + x) * 2;
+    d[i] = u;
+    d[i + 1] = v;
+}
+
+static void SeedDisk(std::vector<float>& d, float cx, float cy, float r) {
+    std::uniform_real_distribution<float> N(-0.05f, 0.05f);
+    int R = (int)std::ceil(r);
+    for (int dy = -R; dy <= R; ++dy)
+        for (int dx = -R; dx <= R; ++dx)
+            if (dx * dx + dy * dy <= r * r) SetCell(d, (int)cx + dx, (int)cy + dy, 0.5f + N(g.rng), 0.25f + N(g.rng));
+}
+
+// Seeds must be comparable to the pattern's feature size or they fade away:
+// Size and a strong orientation (slower reaction) both enlarge the features.
+static float SeedScale() {
+    float s = g.size;
+    if (g.orient != OR_NONE) s /= std::pow(std::max(0.05f, 1.0f - g.strength), 0.25f);
+    return std::max(1.0f, s);
 }
 
 static void SeedState(int mode) {
-    int n = g.N;
-    std::vector<float> d((size_t)n * n * 2);
+    int W = g.gw, H = g.gh;
+    std::vector<float> d((size_t)W * H * 2);
     for (size_t i = 0; i < d.size(); i += 2) { d[i] = 1.0f; d[i + 1] = 0.0f; }
     std::uniform_real_distribution<float> U(0.0f, 1.0f);
+    float sz = SeedScale();
     switch (mode) {
-    case 0: {  // random spots
-        int count = std::max(8, (int)(22.0f * n * n / (256.0f * 256.0f)));
-        for (int k = 0; k < count; ++k) SeedDisk(d, U(g.rng) * n, U(g.rng) * n, n * (0.008f + 0.018f * U(g.rng)));
+    case SEED_SPOTS: {
+        int count = std::max(8, (int)(22.0f * W * H / (65536.0f * sz * sz)));
+        for (int k = 0; k < count; ++k) SeedDisk(d, U(g.rng) * W, U(g.rng) * H, sz * (2.0f + 4.5f * U(g.rng)));
         break;
     }
-    case 1: {  // centre square
-        int s = n / 14;
-        for (int y = n / 2 - s; y < n / 2 + s; ++y)
-            for (int x = n / 2 - s; x < n / 2 + s; ++x) {
-                size_t i = ((size_t)y * n + x) * 2;
-                d[i] = 0.5f; d[i + 1] = 0.25f;
-            }
+    case SEED_CENTRE: {
+        int s = (int)(9 * sz);
+        for (int y = -s; y < s; ++y)
+            for (int x = -s; x < s; ++x) SetCell(d, W / 2 + x, H / 2 + y, 0.5f, 0.25f);
         break;
     }
-    case 2: {  // ring
-        float r0 = n * 0.22f, w = std::max(1.5f, n * 0.012f);
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                float rr = std::hypot(x - n * 0.5f, y - n * 0.5f);
-                if (std::fabs(rr - r0) < w) SeedDisk(d, (float)x, (float)y, 0.5f);
-            }
+    case SEED_RING: {
+        float r0 = H * 0.3f, w = 1.5f * sz;
+        std::uniform_real_distribution<float> N(-0.05f, 0.05f);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                if (std::fabs(std::hypot(x - W * 0.5f, y - H * 0.5f) - r0) < w)
+                    SetCell(d, x, y, 0.5f + N(g.rng), 0.25f + N(g.rng));
         break;
     }
-    case 3: {  // noise blocks
-        int b = std::max(2, n / 64);
-        for (int y = 0; y < n; y += b)
-            for (int x = 0; x < n; x += b)
-                if (U(g.rng) < 0.12f)
-                    for (int yy = y; yy < std::min(n, y + b); ++yy)
-                        for (int xx = x; xx < std::min(n, x + b); ++xx) {
-                            size_t i = ((size_t)yy * n + xx) * 2;
-                            d[i] = 0.5f; d[i + 1] = 0.25f;
-                        }
+    case SEED_NOISE: {
+        int b = std::max(3, (int)(4 * sz));
+        for (int y = 0; y < H; y += b)
+            for (int x = 0; x < W; x += b)
+                if (U(g.rng) < 0.15f)
+                    for (int yy = y; yy < std::min(H, y + b); ++yy)
+                        for (int xx = x; xx < std::min(W, x + b); ++xx) SetCell(d, xx, yy, 0.5f, 0.25f);
         break;
     }
-    default: break;  // blank
+    default: break;
     }
     UploadState(d);
     g.stepsDone = 0;
 }
 
 static void AddDrops() {
-    int n = g.N;
-    std::vector<float> d((size_t)n * n * 2);
+    std::vector<float> d((size_t)g.gw * g.gh * 2);
     glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RG, GL_FLOAT, d.data());
     std::uniform_real_distribution<float> U(0.0f, 1.0f);
-    for (int k = 0; k < 6; ++k) SeedDisk(d, U(g.rng) * n, U(g.rng) * n, n * (0.01f + 0.015f * U(g.rng)));
+    float sz = SeedScale();
+    int count = 6 + g.gw * g.gh / 200000;
+    for (int k = 0; k < count; ++k)
+        SeedDisk(d, U(g.rng) * g.gw, U(g.rng) * g.gh, sz * (3.0f + 4.0f * U(g.rng)));
     UploadState(d);
 }
 
-static void EnsurePickTarget(int w, int h) {
-    if (g.pickFbo && g.pickW == w && g.pickH == h) return;
-    if (g.pickFbo) {
-        glDeleteFramebuffers(1, &g.pickFbo);
-        glDeleteTextures(1, &g.pickTex);
-        glDeleteRenderbuffers(1, &g.pickDepth);
-    }
-    g.pickW = w; g.pickH = h;
-    glGenTextures(1, &g.pickTex);
-    glBindTexture(GL_TEXTURE_2D, g.pickTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glGenRenderbuffers(1, &g.pickDepth);
-    glBindRenderbuffer(GL_RENDERBUFFER, g.pickDepth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-    glGenFramebuffers(1, &g.pickFbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, g.pickFbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.pickTex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g.pickDepth);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-}
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
+// The grid covers the view (cropping the longer side); zoom 1 = cover.
+static float PixelsPerCell(int w, int h) { return std::max(w / (float)g.gw, h / (float)g.gh) * g.zoom; }
 
-// 2D view: client pixel -> grid uv (unwrapped; 0..1 is one copy of the grid).
-static void Screen2DToUV(int mx, int my, int w, int h, float& u, float& v) {
-    float s = (float)std::min(w, h) * g.zoom2D;
-    u = g.centerX + (mx + 0.5f - 0.5f * w) / s;
-    v = g.centerY + (0.5f * h - (my + 0.5f)) / s;
-}
-
-static void DrawSurface(GLuint prog, const M4& vp, V3 eye) {
-    glUseProgram(prog);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
-    glUniform1i(Loc(prog, "state"), 0);
-    glUniformMatrix4fv(Loc(prog, "viewProj"), 1, GL_FALSE, vp.m);
-    glUniform1f(Loc(prog, "height"), g.height);
-    glUniform1i(Loc(prog, "shape"), g.surface);
-    glUniform3f(Loc(prog, "eye"), eye.x, eye.y, eye.z);
-    float az = g.lightAz * 3.14159265f / 180.0f, el = 0.95f;
-    glUniform3f(Loc(prog, "lightDir"), std::cos(az) * std::cos(el), std::sin(el), std::sin(az) * std::cos(el));
-    glUniform1i(Loc(prog, "palette"), g.palette);
-    glUniform1f(Loc(prog, "spec"), g.spec);
-    glBindVertexArray(g.meshVao);
-    glDrawElements(GL_TRIANGLES, g.meshCount, GL_UNSIGNED_INT, nullptr);
-    glBindVertexArray(0);
+static void ScreenToUV(int mx, int my, int w, int h, float& u, float& v) {
+    float s = PixelsPerCell(w, h);
+    u = g.centerX + (mx + 0.5f - 0.5f * w) / (s * g.gw);
+    v = g.centerY + (0.5f * h - (my + 0.5f)) / (s * g.gh);
 }
 
 static void UpdateStatus(float fps, float stepsPerSec) {
     wchar_t buf[256];
-    swprintf(buf, 256, L"%.0f FPS   ·   %d × %d grid\n%.1fk steps/s   ·   %s",
-             fps, g.N, g.N, stepsPerSec / 1000.0f, g.paused ? L"paused" : L"running");
+    swprintf(buf, 256, L"%.0f FPS   ·   %d × %d grid\n%.0f steps/s   ·   %s", fps, g.gw, g.gh, stepsPerSec,
+             g.paused ? L"paused" : L"running");
     SetWindowTextW(g.status, buf);
 }
 
 static void Frame() {
     if (!g.glReady) return;
-    static LARGE_INTEGER freq{}, last{}, statT{};
+    static LARGE_INTEGER freq{}, statT{};
     static int frames = 0;
     static long long statSteps = 0;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); last = statT = now; }
-    float dtSec = std::min(0.1f, (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart);
-    last = now;
-    g.yaw += g.rotSpeed * dtSec;
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); statT = now; }
 
     RECT rc;
     GetClientRect(g.view, &rc);
     int w = std::max(1, (int)rc.right), h = std::max(1, (int)rc.bottom);
-    V3 eye = {g.dist * std::cos(g.pitch) * std::sin(g.yaw), g.dist * std::sin(g.pitch),
-              g.dist * std::cos(g.pitch) * std::cos(g.yaw)};
-    M4 vp = Mul(Perspective(0.8f, w / (float)h, 0.05f, 50.0f), LookAt(eye, {0, 0, 0}, {0, 1, 0}));
 
-    // Brush: in 2D map the cursor directly; in 3D find the surface uv under the
-    // cursor with an off-screen pick pass.
     int brushMode = 0;
     float bu = 0, bv = 0;
-    if (g.painting && g.view2D) {
+    if (g.painting) {
         float u, v;
-        Screen2DToUV(g.mouseX, g.mouseY, w, h, u, v);
+        ScreenToUV(g.mouseX, g.mouseY, w, h, u, v);
         if (g.tile || (u >= 0 && u <= 1 && v >= 0 && v <= 1)) {
             brushMode = g.erasing ? 2 : 1;
             bu = u - std::floor(u);
             bv = v - std::floor(v);
         }
-    } else if (g.painting) {
-        EnsurePickTarget(w, h);
-        glBindFramebuffer(GL_FRAMEBUFFER, g.pickFbo);
-        glViewport(0, 0, w, h);
-        glClearColor(0, 0, 0, 0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glEnable(GL_DEPTH_TEST);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-        DrawSurface(g.progPick, vp, eye);
-        float px[4] = {};
-        int mx = std::clamp(g.mouseX, 0, w - 1), my = std::clamp(h - 1 - g.mouseY, 0, h - 1);
-        glReadPixels(mx, my, 1, 1, GL_RGBA, GL_FLOAT, px);
-        if (px[3] > 0.5f) { brushMode = g.erasing ? 2 : 1; bu = px[0]; bv = px[1]; }
     }
 
-    // Simulation steps.
+    glDisable(GL_DEPTH_TEST);
+    glBindVertexArray(g.vao);
     int steps = g.paused ? (brushMode ? 1 : 0) : (int)g.steps;
     if (steps > 0) {
-        glDisable(GL_DEPTH_TEST);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-        glViewport(0, 0, g.N, g.N);
+        glViewport(0, 0, g.gw, g.gh);
+        // Orientation field (cheap: one pass at grid resolution).
+        glBindFramebuffer(GL_FRAMEBUFFER, g.fieldFbo);
+        glUseProgram(g.progField);
+        glUniform2f(Loc(g.progField, "grid"), (float)g.gw, (float)g.gh);
+        glUniform1i(Loc(g.progField, "mode"), g.orient);
+        glUniform1f(Loc(g.progField, "strength"), g.strength);
+        glUniform1f(Loc(g.progField, "angle"), g.dirDeg * 3.14159265f / 180.0f);
+        glUniform1f(Loc(g.progField, "seed"), g.noiseSeed);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+
+        const Preset& b = kPresets[g.blendTo];
         glUseProgram(g.progSim);
-        glActiveTexture(GL_TEXTURE0);
         glUniform1i(Loc(g.progSim, "state"), 0);
+        glUniform1i(Loc(g.progSim, "field"), 1);
         glUniform1f(Loc(g.progSim, "F"), g.F);
         glUniform1f(Loc(g.progSim, "K"), g.K);
         glUniform1f(Loc(g.progSim, "Du"), g.Du);
         glUniform1f(Loc(g.progSim, "Dv"), g.Dv);
         glUniform1f(Loc(g.progSim, "dt"), g.paused ? 0.0f : g.dt);
+        glUniform1f(Loc(g.progSim, "size"), g.size);
+        glUniform1f(Loc(g.progSim, "sizeVar"), g.sizeVar);
+        glUniform2f(Loc(g.progSim, "FK2"), b.F, b.K);
+        glUniform1i(Loc(g.progSim, "variation"), g.variation);
+        glUniform1i(Loc(g.progSim, "useField"), g.orient != OR_NONE && g.strength > 0.0f ? 1 : 0);
         glUniform3f(Loc(g.progSim, "brush"), bu, bv, g.brush);
         GLint bmLoc = Loc(g.progSim, "brushMode");
-        glBindVertexArray(g.emptyVao);
+        glActiveTexture(GL_TEXTURE0 + 1);
+        glBindTexture(GL_TEXTURE_2D, g.fieldTex);
+        glActiveTexture(GL_TEXTURE0);
         for (int i = 0; i < steps; ++i) {
             glBindFramebuffer(GL_FRAMEBUFFER, g.stateFbo[1 - g.cur]);
             glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
@@ -741,42 +746,37 @@ static void Frame() {
         if (!g.paused) { g.stepsDone += steps; statSteps += steps; }
     }
 
-    // Scene.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, w, h);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glDisable(GL_DEPTH_TEST);
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glUseProgram(g.progBg);
-    glBindVertexArray(g.emptyVao);
+    glUseProgram(g.progView);
+    glActiveTexture(GL_TEXTURE0 + 1);
+    glBindTexture(GL_TEXTURE_2D, g.rampTex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
+    glUniform1i(Loc(g.progView, "state"), 0);
+    glUniform1i(Loc(g.progView, "ramp"), 1);
+    glUniform2f(Loc(g.progView, "viewSize"), (float)w, (float)h);
+    glUniform2f(Loc(g.progView, "center"), g.centerX, g.centerY);
+    glUniform1f(Loc(g.progView, "scale"), PixelsPerCell(w, h));
+    glUniform1i(Loc(g.progView, "tile"), g.tile ? 1 : 0);
+    glUniform1i(Loc(g.progView, "smoothMode"), g.smooth ? 1 : 0);
+    glUniform1i(Loc(g.progView, "sharp"), g.sharp ? 1 : 0);
+    glUniform1i(Loc(g.progView, "invert"), g.invert ? 1 : 0);
+    glUniform1f(Loc(g.progView, "level"), g.level);
+    glUniform1f(Loc(g.progView, "contrast"), g.contrast);
+    glUniform1f(Loc(g.progView, "relief"), g.relief);
+    glUniform1f(Loc(g.progView, "spec"), g.spec);
+    glUniform1f(Loc(g.progView, "size"), g.size);
+    float az = g.lightAz * 3.14159265f / 180.0f, el = 0.95f;
+    glUniform3f(Loc(g.progView, "lightDir"), std::cos(az) * std::cos(el), std::sin(az) * std::cos(el), std::sin(el));
+    glUniform3f(Loc(g.progView, "bg"), 0.043f, 0.051f, 0.071f);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    if (g.view2D) {
-        glUseProgram(g.progFlat);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g.stateTex[g.cur]);
-        glUniform1i(Loc(g.progFlat, "state"), 0);
-        glUniform2f(Loc(g.progFlat, "viewSize"), (float)w, (float)h);
-        glUniform2f(Loc(g.progFlat, "center"), g.centerX, g.centerY);
-        glUniform1f(Loc(g.progFlat, "zoom"), g.zoom2D);
-        glUniform1f(Loc(g.progFlat, "relief"), g.height);
-        glUniform1f(Loc(g.progFlat, "spec"), g.spec);
-        glUniform1i(Loc(g.progFlat, "tile"), g.tile ? 1 : 0);
-        glUniform1i(Loc(g.progFlat, "palette"), g.palette);
-        float az = g.lightAz * 3.14159265f / 180.0f, el = 0.95f;
-        glUniform3f(Loc(g.progFlat, "lightDir"), std::cos(az) * std::cos(el), std::sin(az) * std::cos(el), std::sin(el));
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    } else {
-        glEnable(GL_DEPTH_TEST);
-        glPolygonMode(GL_FRONT_AND_BACK, g.wire ? GL_LINE : GL_FILL);
-        DrawSurface(g.progSurf, vp, eye);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    }
     SwapBuffers(g.dc);
 
     ++frames;
-    float el = (float)(now.QuadPart - statT.QuadPart) / (float)freq.QuadPart;
-    if (el >= 0.5f) {
-        UpdateStatus(frames / el, statSteps / el);
+    float el2 = (float)(now.QuadPart - statT.QuadPart) / (float)freq.QuadPart;
+    if (el2 >= 0.5f) {
+        UpdateStatus(frames / el2, statSteps / el2);
         frames = 0; statSteps = 0; statT = now;
     }
 }
@@ -789,8 +789,6 @@ static void InitGL() {
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = 32;
-    pfd.cDepthBits = 24;
-    pfd.cStencilBits = 8;
     pfd.iLayerType = PFD_MAIN_PLANE;
     int pf = ChoosePixelFormat(g.dc, &pfd);
     if (!pf || !SetPixelFormat(g.dc, pf, &pfd)) Fail("Could not set an OpenGL pixel format.");
@@ -807,20 +805,26 @@ static void InitGL() {
     LoadGL();
     if (auto swapInterval = (PFN_wglSwapIntervalEXT)wglGetProcAddress("wglSwapIntervalEXT")) swapInterval(1);
 
+    g.progField = LinkProgram(kFullscreenVS, kFieldFS, "orientation field");
     g.progSim = LinkProgram(kFullscreenVS, kSimFS, "simulation");
-    g.progBg = LinkProgram(kFullscreenVS, kBackgroundFS, "background");
-    g.progSurf = LinkProgram(kSurfaceVS, std::string(kPaletteGLSL) + kSurfaceFS, "surface");
-    g.progPick = LinkProgram(kSurfaceVS, kPickFS, "pick");
-    g.progFlat = LinkProgram(kFullscreenVS, std::string(kPaletteGLSL) + kFlatFS, "2D view");
-    glGenVertexArrays(1, &g.emptyVao);
-    CreateSim(g.N);
+    g.progView = LinkProgram(kFullscreenVS, kViewFS, "view");
+    glGenVertexArrays(1, &g.vao);
+
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(g.main, MONITOR_DEFAULTTONEAREST), &mi);
+    g.monW = mi.rcMonitor.right - mi.rcMonitor.left;
+    g.monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    CreateSim(g.gridDiv);
     SeedState(g.seedMode);
+    BuildRamp();
     g.glReady = true;
 }
 
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
+static void SetCheck(HWND c, bool on) { SendMessageW(c, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
+
 static void SetSliderLabel(int i) {
     wchar_t buf[32];
     swprintf(buf, 32, L"%.*f", gSliders[i].decimals, *gSliders[i].value);
@@ -834,40 +838,74 @@ static void SyncSlider(int i) {
     SetSliderLabel(i);
 }
 
+static void MarkCustom() { SendMessageW(g.presetCombo, CB_SETCURSEL, kPresetCount, 0); }
+
 static void ApplyPreset(int p) {
-    g.F = kPresets[p].F;
-    g.K = kPresets[p].K;
-    g.Du = 1.0f;
-    g.Dv = 0.5f;
-    g.dt = 1.0f;
-    for (int i = 0; i < kSliderCount; ++i) if (gSliders[i].reaction) SyncSlider(i);
-    SeedState(g.seedMode);
+    p = (p % kPresetCount + kPresetCount) % kPresetCount;
+    const Preset& P = kPresets[p];
+    g.F = P.F; g.K = P.K; g.size = P.size;
+    g.Du = P.Du; g.Dv = P.Dv; g.dt = P.dt;
+    if (P.steps > 0.0f) g.steps = P.steps;
+    g.orient = P.orient; g.strength = P.strength; g.dirDeg = P.dirDeg;
+    g.variation = P.variation; g.sizeVar = P.sizeVar;
+    if (P.blendTo >= 0) g.blendTo = P.blendTo;
+    if (P.seed >= 0) g.seedMode = P.seed;
+    for (int i = 0; i < kSliderCount; ++i) SyncSlider(i);
+    SendMessageW(g.presetCombo, CB_SETCURSEL, p, 0);
+    SendMessageW(g.orientCombo, CB_SETCURSEL, g.orient, 0);
+    SendMessageW(g.variationCombo, CB_SETCURSEL, g.variation, 0);
+    SendMessageW(g.blendCombo, CB_SETCURSEL, g.blendTo, 0);
+    SendMessageW(g.seedCombo, CB_SETCURSEL, g.seedMode, 0);
+    if (g.reseed) SeedState(g.seedMode);
 }
 
-static void SetPaused(bool p) {
-    g.paused = p;
-    SendMessageW(g.pauseCheck, BM_SETCHECK, p ? BST_CHECKED : BST_UNCHECKED, 0);
+static int CurrentPreset() {
+    int sel = (int)SendMessageW(g.presetCombo, CB_GETCURSEL, 0, 0);
+    return sel >= 0 && sel < kPresetCount ? sel : -1;
 }
 
-static void SetWire(bool w) {
-    g.wire = w;
-    SendMessageW(g.wireCheck, BM_SETCHECK, w ? BST_CHECKED : BST_UNCHECKED, 0);
+static void SetPalette(int p) {
+    int n = (int)kPalettes.size();
+    g.palette = (p % n + n) % n;
+    g.sharp = kPalettes[g.palette].sharp;
+    SetCheck(g.sharpCheck, g.sharp);
+    SendMessageW(g.paletteCombo, CB_SETCURSEL, g.palette, 0);
+    BuildRamp();
 }
 
-static void ResetCamera() {
-    g.pitch = 0.75f;
-    g.dist = g.surface == 0 ? 3.9f : 3.6f;
+static void PickColor(int which) {
+    static COLORREF custom[16] = {RGB(15, 23, 42), RGB(56, 189, 248), RGB(250, 250, 249), RGB(28, 25, 23),
+                                  RGB(124, 58, 237), RGB(236, 72, 153), RGB(16, 185, 129), RGB(245, 158, 11)};
+    CHOOSECOLORW cc = {sizeof(cc)};
+    cc.hwndOwner = g.main;
+    cc.rgbResult = g.color[which];
+    cc.lpCustColors = custom;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (!ChooseColorW(&cc)) return;
+    g.color[which] = cc.rgbResult;
+    if (g.swatchBrush[which]) DeleteObject(g.swatchBrush[which]);
+    g.swatchBrush[which] = CreateSolidBrush(cc.rgbResult);
+    InvalidateRect(g.swatch[which], nullptr, TRUE);
+    SetPalette(kCustomPalette);
+}
+
+static void SetPaused(bool p) { g.paused = p; SetCheck(g.pauseCheck, p); }
+
+static void ApplyCursor() {
+    POINT pt;
+    GetCursorPos(&pt);
+    if (WindowFromPoint(pt) == g.view) SetCursor(g.hideCursor ? nullptr : LoadCursorW(nullptr, IDC_CROSS));
+}
+
+static void SetHideCursor(bool on) {
+    g.hideCursor = on;
+    SetCheck(g.cursorCheck, on);
+    ApplyCursor();
+}
+
+static void ResetView() {
     g.centerX = g.centerY = 0.5f;
-    g.zoom2D = 1.0f;
-}
-
-// combo index 0 = 2D image, 1..3 = 3D height field / torus / sphere
-static void SetViewMode(int sel) {
-    g.view2D = sel == 0;
-    if (sel > 0) g.surface = sel - 1;
-    SendMessageW(g.surfaceCombo, CB_SETCURSEL, sel, 0);
-    g.orbiting = g.painting = false;
-    ResetCamera();
+    g.zoom = 1.0f;
 }
 
 static HWND MakeCtl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id,
@@ -881,8 +919,9 @@ static HWND MakeCtl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
 static HWND MakeCombo(const wchar_t* label, int x, int& y, int w, int id, std::initializer_list<const wchar_t*> items,
                       int sel) {
     MakeCtl(L"STATIC", label, SS_LEFT | SS_CENTERIMAGE, x, y, 96, 24, 0);
-    HWND c = MakeCtl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 96, y, w - 96, 300, id);
+    HWND c = MakeCtl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 96, y, w - 96, 400, id);
     for (auto it : items) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)it);
+    SendMessageW(c, CB_SETMINVISIBLE, 18, 0);
     SendMessageW(c, CB_SETCURSEL, sel, 0);
     y += 32;
     return c;
@@ -907,42 +946,93 @@ static void MakeHeader(const wchar_t* text, int x, int& y, int w) {
     y += 28;
 }
 
-static const int kPanelW = 330;
+static HWND MakeCheck(const wchar_t* text, int x, int y, int w, int id, bool on) {
+    HWND c = MakeCtl(L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 24, id);
+    SetCheck(c, on);
+    return c;
+}
+
+static const int kPanelW = 340;
 
 static void CreateWidgets() {
-    const int x = 14, w = kPanelW - 28;
+    const int x = 14, w = kPanelW - 28, w3 = w / 3;
     int y = 12;
     MakeCtl(L"STATIC", L"Gray-Scott Reaction–Diffusion", SS_LEFT, x, y, w, 26, 0, g.title);
     y += 32;
 
-    MakeHeader(L"Reaction", x, y, w);
-    g.presetCombo = MakeCombo(L"Preset", x, y, w, ID_PRESET, {}, 0);
+    MakeHeader(L"Pattern", x, y, w);
+    g.presetCombo = MakeCombo(L"Pattern", x, y, w, ID_PRESET, {}, 0);
     for (int p = 0; p < kPresetCount; ++p) SendMessageW(g.presetCombo, CB_ADDSTRING, 0, (LPARAM)kPresets[p].name);
     SendMessageW(g.presetCombo, CB_ADDSTRING, 0, (LPARAM)L"Custom");
     SendMessageW(g.presetCombo, CB_SETCURSEL, 0, 0);
-    for (int i = 0; i <= 5; ++i) MakeSlider(i, x, y, w);
+    for (int i = SL_F; i <= SL_STEPS; ++i) MakeSlider(i, x, y, w);
+    g.reseedCheck = MakeCheck(L"Re-seed when the pattern changes", x, y, w, ID_RESEED, g.reseed);
+    y += 30;
+
+    MakeHeader(L"Orientation and variation", x, y, w);
+    g.orientCombo = MakeCombo(L"Orientation", x, y, w, ID_ORIENT,
+                              {L"None", L"Linear", L"Concentric", L"Random swirl"}, g.orient);
+    MakeSlider(SL_STRENGTH, x, y, w);
+    MakeSlider(SL_DIR, x, y, w);
+    g.variationCombo = MakeCombo(L"Variation", x, y, w, ID_VARIATION,
+                                 {L"None", L"Pattern map (feed × kill)", L"Radial blend", L"Horizontal blend"},
+                                 g.variation);
+    g.blendCombo = MakeCombo(L"Blend to", x, y, w, ID_BLEND, {}, 0);
+    for (int p = 0; p < kPresetCount; ++p) SendMessageW(g.blendCombo, CB_ADDSTRING, 0, (LPARAM)kPresets[p].name);
+    SendMessageW(g.blendCombo, CB_SETCURSEL, g.blendTo, 0);
+    MakeSlider(SL_SIZEVAR, x, y, w);
+
+    MakeHeader(L"Colour", x, y, w);
+    g.paletteCombo = MakeCombo(L"Palette", x, y, w, ID_PALETTE, {}, 0);
+    for (auto& p : kPalettes) SendMessageW(g.paletteCombo, CB_ADDSTRING, 0, (LPARAM)p.name);
+    SendMessageW(g.paletteCombo, CB_SETCURSEL, g.palette, 0);
+    {
+        int bw = (w - 12) / 2 - 30;
+        for (int i = 0; i < 2; ++i) {
+            int bx = x + i * (bw + 36);
+            MakeCtl(L"BUTTON", i == 0 ? L"Colour 1…" : L"Colour 2…", BS_PUSHBUTTON | WS_TABSTOP, bx, y, bw, 26,
+                    ID_COLOR1 + i);
+            g.swatchBrush[i] = CreateSolidBrush(g.color[i]);
+            g.swatch[i] = MakeCtl(L"STATIC", L"", SS_SUNKEN, bx + bw + 4, y + 1, 24, 24, 0);
+        }
+        y += 34;
+    }
+    MakeSlider(SL_LEVEL, x, y, w);
+    MakeSlider(SL_CONTRAST, x, y, w);
+    g.sharpCheck = MakeCheck(L"Sharp edges", x, y, w3 + 10, ID_SHARP, g.sharp);
+    g.invertCheck = MakeCheck(L"Invert", x + w3 + 10, y, w3 - 10, ID_INVERT, g.invert);
+    g.smoothCheck = MakeCheck(L"Smooth", x + 2 * w3, y, w3, ID_SMOOTH, g.smooth);
+    y += 30;
 
     MakeHeader(L"Display", x, y, w);
-    g.surfaceCombo = MakeCombo(L"View", x, y, w, ID_SURFACE,
-                               {L"2D image", L"3D height field", L"3D torus", L"3D sphere"},
-                               g.view2D ? 0 : g.surface + 1);
-    g.paletteCombo = MakeCombo(L"Palette", x, y, w, ID_PALETTE,
-                               {L"Ocean", L"Magma", L"Viridis", L"Coral", L"Bone", L"Neon"}, g.palette);
-    for (int i = 6; i <= 9; ++i) MakeSlider(i, x, y, w);
-    g.wireCheck = MakeCtl(L"BUTTON", L"Wireframe", BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w / 3, 24, ID_WIRE);
-    g.pauseCheck = MakeCtl(L"BUTTON", L"Paused", BS_AUTOCHECKBOX | WS_TABSTOP, x + w / 3, y, w / 3, 24, ID_PAUSE);
-    g.tileCheck = MakeCtl(L"BUTTON", L"Tile 2D", BS_AUTOCHECKBOX | WS_TABSTOP, x + 2 * w / 3, y, w / 3, 24, ID_TILE);
-    SendMessageW(g.tileCheck, BM_SETCHECK, g.tile ? BST_CHECKED : BST_UNCHECKED, 0);
+    for (int i = SL_RELIEF; i <= SL_SPEC; ++i) MakeSlider(i, x, y, w);
+    g.tileCheck = MakeCheck(L"Tile", x, y, w3 - 20, ID_TILE, g.tile);
+    g.cursorCheck = MakeCheck(L"Hide cursor", x + w3 - 20, y, w3 + 20, ID_HIDECURSOR, g.hideCursor);
+    g.pauseCheck = MakeCheck(L"Paused", x + 2 * w3, y, w3, ID_PAUSE, g.paused);
     y += 30;
-    g.fullscreenButton = MakeCtl(L"BUTTON", L"Full screen  (F11)", BS_PUSHBUTTON | WS_TABSTOP, x, y + 2, w, 28,
-                                 ID_FULLSCREEN);
-    y += 38;
+    {
+        int bw = (w - 6) / 2;
+        g.fullscreenButton = MakeCtl(L"BUTTON", L"Full screen  (F11)", BS_PUSHBUTTON | WS_TABSTOP, x, y + 2, bw + 40,
+                                     28, ID_FULLSCREEN);
+        MakeCtl(L"BUTTON", L"Reset view  (V)", BS_PUSHBUTTON | WS_TABSTOP, x + bw + 46, y + 2, bw - 40, 28,
+                ID_RESETVIEW);
+        y += 38;
+    }
 
     MakeHeader(L"Simulation", x, y, w);
-    g.gridCombo = MakeCombo(L"Grid", x, y, w, ID_GRID, {L"128 × 128", L"256 × 256", L"512 × 512"}, 1);
+    g.gridCombo = MakeCombo(L"Resolution", x, y, w, ID_GRID, {}, 0);
+    for (int i = 0; i < kDivCount; ++i) {
+        int gw, gh;
+        GridSizeFor(kDivs[i], gw, gh);
+        wchar_t buf[64];
+        if (kDivs[i] == 1) swprintf(buf, 64, L"Full screen  (%d × %d)", gw, gh);
+        else swprintf(buf, 64, L"1/%d screen  (%d × %d)", kDivs[i], gw, gh);
+        SendMessageW(g.gridCombo, CB_ADDSTRING, 0, (LPARAM)buf);
+    }
+    SendMessageW(g.gridCombo, CB_SETCURSEL, g.gridDiv, 0);
     g.seedCombo = MakeCombo(L"Seed", x, y, w, ID_SEED,
-                            {L"Random spots", L"Centre square", L"Ring", L"Noise", L"Empty"}, g.seedMode);
-    MakeSlider(10, x, y, w);
+                            {L"Random spots", L"Centre seed", L"Ring", L"Noise", L"Empty"}, g.seedMode);
+    MakeSlider(SL_BRUSH, x, y, w);
     int bw = (w - 12) / 3;
     MakeCtl(L"BUTTON", L"Reset", BS_PUSHBUTTON | WS_TABSTOP, x, y + 2, bw, 28, ID_RESET);
     MakeCtl(L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, x + bw + 6, y + 2, bw, 28, ID_CLEAR);
@@ -952,11 +1042,11 @@ static void CreateWidgets() {
     g.status = MakeCtl(L"STATIC", L"", SS_LEFT, x, y, w, 36, 0);
     y += 42;
     MakeCtl(L"STATIC",
-            L"3D: left-drag orbit  ·  2D: left-drag pan\n"
-            L"Wheel: zoom  ·  Right-drag: paint (Shift: erase)\n"
-            L"Space pause · R reset · D drops · W wire\n"
-            L"M 2D/3D · F11 full screen · H hide panel\n"
-            L"Esc: leave full screen",
+            L"Left-drag: pan  ·  Wheel: zoom  ·  V: reset view\n"
+            L"Right-drag: paint  (Shift: erase)\n"
+            L"Space pause · R reset · D drops · C cursor\n"
+            L"N / P pattern · [ ] palette · S sharp · I invert\n"
+            L"H panel · F11 full screen · Esc leave",
             SS_LEFT, x, y, w, 90, 0);
     y += 98;
     g.panelContentH = S(y);
@@ -1027,7 +1117,7 @@ static void SetFullscreen(bool on) {
         SetWindowPos(g.main, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
-    SetWindowTextW(g.fullscreenButton, g.fullscreen ? L"Exit full screen  (F11 / Esc)" : L"Full screen  (F11)");
+    SetWindowTextW(g.fullscreenButton, g.fullscreen ? L"Exit full screen  (Esc)" : L"Full screen  (F11)");
     Layout();
     SetFocus(g.view);
 }
@@ -1035,6 +1125,8 @@ static void SetFullscreen(bool on) {
 // ---------------------------------------------------------------------------
 // Window procedures
 // ---------------------------------------------------------------------------
+static bool Checked(LPARAM lp) { return SendMessageW((HWND)lp, BM_GETCHECK, 0, 0) == BST_CHECKED; }
+
 static LRESULT CALLBACK PanelProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_HSCROLL: {
@@ -1047,7 +1139,7 @@ static LRESULT CALLBACK PanelProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (s.decimals == 0) v = std::round(v);
             *s.value = v;
             SetSliderLabel(i);
-            if (s.reaction) SendMessageW(g.presetCombo, CB_SETCURSEL, kPresetCount, 0);
+            if (s.pattern) MarkCustom();
         }
         return 0;
     }
@@ -1055,21 +1147,31 @@ static LRESULT CALLBACK PanelProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         int id = LOWORD(wp), code = HIWORD(wp);
         if (code == CBN_SELCHANGE) {
             int sel = (int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0);
+            if (sel < 0) return 0;
             switch (id) {
-            case ID_PRESET: if (sel >= 0 && sel < kPresetCount) ApplyPreset(sel); break;
-            case ID_SURFACE: SetViewMode(sel); break;
-            case ID_PALETTE: g.palette = sel; break;
-            case ID_GRID: CreateSim(sel == 0 ? 128 : sel == 1 ? 256 : 512); SeedState(g.seedMode); break;
+            case ID_PRESET: if (sel < kPresetCount) ApplyPreset(sel); break;
+            case ID_ORIENT: g.orient = sel; MarkCustom(); break;
+            case ID_VARIATION: g.variation = sel; MarkCustom(); break;
+            case ID_BLEND: g.blendTo = sel; MarkCustom(); break;
+            case ID_PALETTE: SetPalette(sel); break;
+            case ID_GRID: CreateSim(sel); SeedState(g.seedMode); break;
             case ID_SEED: g.seedMode = sel; SeedState(sel); break;
             }
         } else if (code == BN_CLICKED) {
             switch (id) {
-            case ID_WIRE: g.wire = SendMessageW((HWND)lp, BM_GETCHECK, 0, 0) == BST_CHECKED; break;
-            case ID_PAUSE: g.paused = SendMessageW((HWND)lp, BM_GETCHECK, 0, 0) == BST_CHECKED; break;
-            case ID_TILE: g.tile = SendMessageW((HWND)lp, BM_GETCHECK, 0, 0) == BST_CHECKED; break;
+            case ID_RESEED: g.reseed = Checked(lp); break;
+            case ID_SHARP: g.sharp = Checked(lp); break;
+            case ID_INVERT: g.invert = Checked(lp); break;
+            case ID_SMOOTH: g.smooth = Checked(lp); break;
+            case ID_TILE: g.tile = Checked(lp); break;
+            case ID_HIDECURSOR: g.hideCursor = Checked(lp); break;
+            case ID_PAUSE: g.paused = Checked(lp); break;
+            case ID_COLOR1: PickColor(0); break;
+            case ID_COLOR2: PickColor(1); break;
             case ID_FULLSCREEN: SetFullscreen(!g.fullscreen); break;
-            case ID_RESET: SeedState(g.seedMode); break;
-            case ID_CLEAR: SeedState(4); break;
+            case ID_RESETVIEW: ResetView(); break;
+            case ID_RESET: g.noiseSeed = std::uniform_real_distribution<float>(0, 1)(g.rng); SeedState(g.seedMode); break;
+            case ID_CLEAR: SeedState(SEED_EMPTY); break;
             case ID_DROPS: AddDrops(); break;
             default: return 0;
             }
@@ -1081,6 +1183,8 @@ static LRESULT CALLBACK PanelProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORBTN: {
         HDC dc = (HDC)wp;
         HWND c = (HWND)lp;
+        for (int i = 0; i < 2; ++i)
+            if (c == g.swatch[i]) return (LRESULT)g.swatchBrush[i];
         SetBkMode(dc, TRANSPARENT);
         COLORREF col = RGB(32, 34, 40);
         if (std::find(g.headers.begin(), g.headers.end(), c) != g.headers.end()) col = RGB(30, 96, 170);
@@ -1119,6 +1223,12 @@ static LRESULT CALLBACK ViewProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(g.hideCursor ? nullptr : LoadCursorW(nullptr, IDC_CROSS));
+            return TRUE;
+        }
+        break;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(hw, &ps);
@@ -1130,7 +1240,7 @@ static LRESULT CALLBACK ViewProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         SetFocus(hw);
         SetCapture(hw);
         if (wp & MK_CONTROL) { g.painting = true; g.erasing = (wp & MK_SHIFT) != 0; }
-        else g.orbiting = true;
+        else g.panning = true;
         g.lastX = g.mouseX = GET_X_LPARAM(lp);
         g.lastY = g.mouseY = GET_Y_LPARAM(lp);
         return 0;
@@ -1145,19 +1255,16 @@ static LRESULT CALLBACK ViewProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         g.mouseX = x; g.mouseY = y;
-        if (g.orbiting && g.view2D) {  // pan
+        if (g.panning) {
             RECT rc;
             GetClientRect(hw, &rc);
-            float s = (float)std::max(1L, std::min(rc.right, rc.bottom)) * g.zoom2D;
-            g.centerX -= (x - g.lastX) / s;
-            g.centerY += (y - g.lastY) / s;
+            float s = PixelsPerCell(std::max(1L, rc.right), std::max(1L, rc.bottom));
+            g.centerX -= (x - g.lastX) / (s * g.gw);
+            g.centerY += (y - g.lastY) / (s * g.gh);
             if (g.tile) {  // keep the centre near the origin; the image repeats anyway
                 g.centerX -= std::floor(g.centerX);
                 g.centerY -= std::floor(g.centerY);
             }
-        } else if (g.orbiting) {
-            g.yaw -= (x - g.lastX) * 0.008f;
-            g.pitch = std::clamp(g.pitch + (y - g.lastY) * 0.008f, -1.5f, 1.5f);
         }
         if (g.painting) g.erasing = (wp & MK_SHIFT) != 0;
         g.lastX = x; g.lastY = y;
@@ -1165,38 +1272,40 @@ static LRESULT CALLBACK ViewProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-        g.orbiting = g.painting = false;
+        g.panning = g.painting = false;
         ReleaseCapture();
         return 0;
     case WM_CAPTURECHANGED:
-        g.orbiting = g.painting = false;
+        g.panning = g.painting = false;
         return 0;
-    case WM_MOUSEWHEEL: {
+    case WM_MOUSEWHEEL: {  // zoom about the cursor
         float steps = GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
-        if (g.view2D) {  // zoom about the cursor
-            RECT rc;
-            GetClientRect(hw, &rc);
-            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};  // wheel coordinates are screen-relative
-            ScreenToClient(hw, &pt);
-            float u0, v0, u1, v1;
-            Screen2DToUV(pt.x, pt.y, rc.right, rc.bottom, u0, v0);
-            g.zoom2D = std::clamp(g.zoom2D * std::pow(1.15f, steps), 0.2f, 24.0f);
-            Screen2DToUV(pt.x, pt.y, rc.right, rc.bottom, u1, v1);
-            g.centerX += u0 - u1;
-            g.centerY += v0 - v1;
-        } else {
-            g.dist = std::clamp(g.dist * std::pow(0.88f, steps), 1.2f, 12.0f);
-        }
+        RECT rc;
+        GetClientRect(hw, &rc);
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};  // wheel coordinates are screen-relative
+        ScreenToClient(hw, &pt);
+        float u0, v0, u1, v1;
+        ScreenToUV(pt.x, pt.y, rc.right, rc.bottom, u0, v0);
+        g.zoom = std::clamp(g.zoom * std::pow(1.15f, steps), 0.25f, 32.0f);
+        ScreenToUV(pt.x, pt.y, rc.right, rc.bottom, u1, v1);
+        g.centerX += u0 - u1;
+        g.centerY += v0 - v1;
         return 0;
     }
     case WM_KEYDOWN:
         switch (wp) {
-        case 'M': SetViewMode(g.view2D ? g.surface + 1 : 0); break;
         case 'H': SetPanelVisible(!g.panelVisible); break;
+        case 'C': SetHideCursor(!g.hideCursor); break;
+        case 'V': ResetView(); break;
+        case 'S': g.sharp = !g.sharp; SetCheck(g.sharpCheck, g.sharp); break;
+        case 'I': g.invert = !g.invert; SetCheck(g.invertCheck, g.invert); break;
+        case 'N': ApplyPreset(CurrentPreset() + 1); break;
+        case 'P': { int p = CurrentPreset(); ApplyPreset(p < 0 ? kPresetCount - 1 : p - 1); break; }
+        case VK_OEM_4: SetPalette(g.palette - 1); break;   // [
+        case VK_OEM_6: SetPalette(g.palette + 1); break;   // ]
         case VK_SPACE: SetPaused(!g.paused); break;
         case 'R': SeedState(g.seedMode); break;
         case 'D': AddDrops(); break;
-        case 'W': SetWire(!g.wire); break;
         }
         return 0;
     }
@@ -1248,32 +1357,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
 
     wc.lpfnWndProc = MainProc;
-    wc.lpszClassName = L"GrayScott3DMain";
+    wc.lpszClassName = L"GrayScottMain";
     wc.hbrBackground = g.panelBrush;
     RegisterClassExW(&wc);
 
     wc.lpfnWndProc = PanelProc;
-    wc.lpszClassName = L"GrayScott3DPanel";
+    wc.lpszClassName = L"GrayScottPanel";
     RegisterClassExW(&wc);
 
     wc.lpfnWndProc = ViewProc;
-    wc.lpszClassName = L"GrayScott3DView";
+    wc.lpszClassName = L"GrayScottView";
     wc.style = CS_OWNDC;
     wc.hbrBackground = nullptr;
-    wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
+    wc.hCursor = nullptr;   // set in WM_SETCURSOR (crosshair or hidden)
     RegisterClassExW(&wc);
 
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int ww = std::min(S(1400), (int)((wa.right - wa.left) * 0.92f));
     int wh = std::min(S(920), (int)((wa.bottom - wa.top) * 0.92f));
-    g.main = CreateWindowExW(0, L"GrayScott3DMain", L"Gray-Scott Reaction–Diffusion 3D (OpenGL)",
+    g.main = CreateWindowExW(0, L"GrayScottMain", L"Gray-Scott Reaction–Diffusion (OpenGL)",
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, wa.left + ((wa.right - wa.left) - ww) / 2,
                              wa.top + ((wa.bottom - wa.top) - wh) / 2, ww, wh, nullptr, nullptr, inst, nullptr);
-    g.panel = CreateWindowExW(WS_EX_CONTROLPARENT, L"GrayScott3DPanel", L"",
+    g.panel = CreateWindowExW(WS_EX_CONTROLPARENT, L"GrayScottPanel", L"",
                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN, 0, 0, 10, 10, g.main, nullptr,
                               inst, nullptr);
-    g.view = CreateWindowExW(0, L"GrayScott3DView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10,
+    g.view = CreateWindowExW(0, L"GrayScottView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10,
                              g.main, nullptr, inst, nullptr);
 
     InitGL();
