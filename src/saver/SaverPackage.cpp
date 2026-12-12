@@ -72,10 +72,7 @@ Playlist LoadSaved() {
         p = Playlist::Default();
         p.outputPath = output;
     }
-    if (p.outputPath.empty()) {   // next to the running executable
-        std::wstring self = SelfPath();
-        p.outputPath = self.substr(0, self.find_last_of(L"\\/") + 1) + L"GrayScott.scr";
-    }
+    if (p.outputPath.empty()) p.outputPath = library::DataDir() + L"\\GrayScott.scr";
     return p;
 }
 

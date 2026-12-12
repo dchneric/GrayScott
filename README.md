@@ -76,7 +76,13 @@ build.cmd            # Debug and Release
 build.cmd Release    # Release only
 ```
 
-Outputs `bin\Debug\GrayScott.exe` and `bin\Release\GrayScott.exe`.
+Outputs `bin\Debug\GrayScott.exe` and `bin\Release\GrayScott.exe`. The
+Common Controls v6 manifest (modern-looking buttons and sliders) is embedded
+in the exe with `/MANIFEST:EMBED`, so the exe and every exported `.scr` work
+on their own, with no `.manifest` file beside them.
+
+Prebuilt binaries are on the
+[Releases page](https://github.com/dchneric/GrayScott/releases).
 
 ## Controls
 
@@ -131,8 +137,29 @@ Windows starts it:
 
 Running `GrayScott.exe /s` plays the playlist last edited in the dialog.
 
-**Where settings are kept.** Saved presets and the last playlist are text files
-in `%APPDATA%\GrayScott`: `presets.ini` and `screensaver.ini`.
+**Where settings are kept.** Saved presets and the last playlist are UTF-8
+text files in the same folder as `GrayScott.exe`: `presets.ini` and
+`screensaver.ini`. Keep the exe in a folder you can write to (not
+`Program Files`), or saving fails with a message. An exported `.scr` does not
+need either file, because its playlist is inside it.
+
+**Example.** [`examples/screensaver.ini`](examples/screensaver.ini) is a
+scheduled playlist of the eight Media Wall-style scenes, played in order
+(shuffle off) for 45–90 s each, about 8 minutes per loop. To use it, copy it
+next to `GrayScott.exe`, open **Screensaver…** and click *Export .scr*. A
+ready-made `GrayScott.scr` built from it is attached to the
+[latest release](https://github.com/dchneric/GrayScott/releases/latest).
+
+| # | Scene | Palette | Seconds |
+|---|---|---|---|
+| 1 | Wall · Fingerprint whorls | Mono · Ink & paper | 45 |
+| 2 | Wall · Tree rings | UI · Sunset | 60 |
+| 3 | Wall · Spiral | Light · Lavender | 60 |
+| 4 | Wall · Zebra stripes | Mono · Graphite | 45 |
+| 5 | Wall · Cheetah spots | Light · Peach | 45 |
+| 6 | Wall · Pattern map (feed × kill) | Science · Magma | 90 |
+| 7 | Wall · Cells to coral (radial) | Science · Viridis | 90 |
+| 8 | Spiral waves | UI · Synthwave | 60 |
 
 ## Source layout
 

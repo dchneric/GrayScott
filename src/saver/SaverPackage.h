@@ -14,7 +14,7 @@ bool Export(const Playlist& playlist, const std::wstring& path, std::wstring& er
 // Reads the playlist embedded in the running executable, if there is one.
 bool LoadEmbedded(Playlist& out);
 
-// The playlist the dialog edits: %APPDATA%\GrayScott\screensaver.ini, or the default.
+// The playlist the dialog edits: screensaver.ini next to the executable, or the default.
 Playlist LoadSaved();
 bool Save(const Playlist& playlist);
 

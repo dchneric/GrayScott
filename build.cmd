@@ -26,6 +26,6 @@ set "OUT=%ROOT%\bin\%1"
 set "OBJ=%ROOT%\obj\%1"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OBJ%" mkdir "%OBJ%"
-cl /nologo /std:c++17 /utf-8 /EHsc /W4 /MP /DUNICODE /D_UNICODE /I"%SRC%" %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" %SOURCES% /Fe"%OUT%\GrayScott.exe" /link /SUBSYSTEM:WINDOWS /PDB:"%OBJ%\GrayScott.pdb" %~3 || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /W4 /MP /DUNICODE /D_UNICODE /I"%SRC%" %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" %SOURCES% /Fe"%OUT%\GrayScott.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /PDB:"%OBJ%\GrayScott.pdb" %~3 || exit /b 1
 echo Built %1: %OUT%\GrayScott.exe
 exit /b 0

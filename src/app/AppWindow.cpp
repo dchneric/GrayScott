@@ -232,7 +232,7 @@ void AppWindow::SavePreset() {
     if (it != user.end()) { *it = s; index = (int)(it - user.begin()); }   // same name: overwrite
     else { user.push_back(s); index = (int)user.size() - 1; }
     if (!library::SaveUserPresets())
-        MessageBoxW(main_, L"Could not write the presets file in %APPDATA%\\GrayScott.", L"Save preset", MB_ICONERROR);
+        MessageBoxW(main_, (L"Could not write " + library::DataDir() + L"\\presets.ini.\nThe folder may be read-only.").c_str(), L"Save preset", MB_ICONERROR);
     st_.scene.name = name;
     panel_.RefreshPresets((int)library::BuiltInPresets().size() + index);
 }

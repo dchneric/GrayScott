@@ -5,7 +5,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <shlobj.h>
 
 namespace {
 
@@ -155,13 +154,11 @@ std::vector<Scene> AllPresets() {
 }
 
 std::wstring DataDir() {
-    wchar_t* base = nullptr;
-    std::wstring dir;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &base))) dir = base;
-    CoTaskMemFree(base);
-    dir += L"\\GrayScott";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    return dir;
+    std::wstring path(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, path.data(), (DWORD)path.size());
+    path.resize(n);
+    size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring(L".") : path.substr(0, slash);
 }
 
 }  // namespace library

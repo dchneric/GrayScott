@@ -23,7 +23,7 @@ int FindPalette(const std::wstring& name);   // -1 if unknown
 
 const std::vector<Scene>& BuiltInPresets();
 
-// Saved presets live in %APPDATA%\GrayScott\presets.ini.
+// Saved presets live in presets.ini next to the executable.
 std::vector<Scene>& UserPresets();
 void LoadUserPresets();
 bool SaveUserPresets();
@@ -31,7 +31,7 @@ bool SaveUserPresets();
 // Built-in presets followed by the user's saved presets.
 std::vector<Scene> AllPresets();
 
-// %APPDATA%\GrayScott (created on demand).
+// The folder holding the running executable (no trailing slash).
 std::wstring DataDir();
 
 }  // namespace library
