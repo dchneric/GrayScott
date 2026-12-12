@@ -1,0 +1,13 @@
+# Build outputs
+bin/
+obj/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.exe.manifest
+
+# Editor / IDE
+.vs/
+.vscode/
+*.user
