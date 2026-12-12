@@ -11,6 +11,9 @@ for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Mic
 if not defined VS (echo Visual Studio C++ tools not found & exit /b 1)
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || exit /b 1
 
+set "SRC=%ROOT%\src"
+set SOURCES="%SRC%\main.cpp" "%SRC%\gl\*.cpp" "%SRC%\render\*.cpp" "%SRC%\sim\*.cpp" "%SRC%\core\*.cpp" "%SRC%\ui\*.cpp" "%SRC%\app\*.cpp" "%SRC%\saver\*.cpp"
+
 set "CFG=%~1"
 if /i "%CFG%"=="Debug"   (call :build Debug "/Od /Zi /MDd /D_DEBUG /RTC1" "" & exit /b)
 if /i "%CFG%"=="Release" (call :build Release "/O2 /MD /DNDEBUG /GL" "/LTCG" & exit /b)
@@ -23,6 +26,6 @@ set "OUT=%ROOT%\bin\%1"
 set "OBJ=%ROOT%\obj\%1"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%OBJ%" mkdir "%OBJ%"
-cl /nologo /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" "%ROOT%\main.cpp" /Fe"%OUT%\GrayScott.exe" /link /SUBSYSTEM:WINDOWS /PDB:"%OBJ%\GrayScott.pdb" %~3 || exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /W4 /MP /DUNICODE /D_UNICODE /I"%SRC%" %~2 /Fo"%OBJ%\\" /Fd"%OBJ%\\" %SOURCES% /Fe"%OUT%\GrayScott.exe" /link /SUBSYSTEM:WINDOWS /PDB:"%OBJ%\GrayScott.pdb" %~3 || exit /b 1
 echo Built %1: %OUT%\GrayScott.exe
 exit /b 0

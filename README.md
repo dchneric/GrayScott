@@ -5,8 +5,9 @@ simulation and the drawing run in fragment shaders on the GPU. Each screen pixel
 samples the chemical field directly with a cubic B-spline, so edges stay smooth
 at any zoom. A side panel holds the controls.
 
-It is a single source file with no third-party dependencies: plain Win32 for
-the window and widgets, and OpenGL 3.3 core with a built-in function loader.
+It has no third-party dependencies: plain Win32 for the window and widgets,
+and OpenGL 3.3 core with a built-in function loader. The same executable can be
+exported as a Windows screensaver (`.scr`) that plays a playlist of scenes.
 
 ## Gallery
 
@@ -57,6 +58,10 @@ Each image shows one built-in pattern with one palette, captured from the app.
     pattern, size gradient
 - **Painting.** Paint or erase chemical with the mouse.
 - **Window.** Borderless full screen and a hideable mouse cursor.
+- **Saved presets.** *Save preset…* stores the current pattern and colours
+  under a name. Saved presets appear as "Saved · name" in the Pattern list and
+  in the screensaver dialog.
+- **Screensaver export.** See [Screensaver](#screensaver).
 
 ## Requirements
 
@@ -93,6 +98,54 @@ Outputs `bin\Debug\GrayScott.exe` and `bin\Release\GrayScott.exe`.
 | H | Show / hide the control panel |
 | F11 | Toggle full screen |
 | Esc | Leave full screen |
+
+## Screensaver
+
+Click **Screensaver…** in the panel to open the playlist dialog:
+
+1. **Pick scenes.** Choose from "Current settings", the built-in presets or
+   your saved presets. Optionally pick a different palette, and set how many
+   seconds the scene runs. Then click *Add to playlist*.
+2. **Arrange the playlist.**
+   - Reorder, remove, or change an entry's length.
+   - Choose the simulation resolution (the full desktop or a fraction of it).
+   - Optionally shuffle the order and fade through black between scenes.
+3. **Save the `.scr`.** Choose where to write it, then click *Export .scr*.
+   *Test* runs it full screen; move the mouse to stop.
+
+The screensaver loops over the playlist, starting each scene from new random
+seeds. To install it, right-click the `.scr` and choose **Install**, or select
+it in Screen Saver Settings.
+
+**How export works.** No compiler is needed. A `.scr` is an ordinary Windows
+executable with a different extension. Export copies the running
+`GrayScott.exe` to the chosen path, then embeds the playlist in the copy as an
+`RCDATA` resource (with `UpdateResource`). The copy reads that resource when
+Windows starts it:
+
+| Argument | What it does |
+|---|---|
+| `/s` | Full screen across all monitors. Any key, click or mouse move exits. |
+| `/p <hwnd>` | Runs the small preview in Screen Saver Settings. |
+| `/c` | Shows which scenes the screensaver contains. |
+
+Running `GrayScott.exe /s` plays the playlist last edited in the dialog.
+
+**Where settings are kept.** Saved presets and the last playlist are text files
+in `%APPDATA%\GrayScott`: `presets.ini` and `screensaver.ini`.
+
+## Source layout
+
+| Folder | Contents |
+|---|---|
+| `src/main.cpp` | Entry point: picks the app or the screensaver mode from the command line |
+| `src/gl/` | OpenGL function loader (`GLApi`), WGL context (`GLContext`), shader programs (`Program`) |
+| `src/render/` | GLSL sources (`Shaders`) and the display pass (`Renderer`) |
+| `src/sim/` | GPU simulation and seeding (`Simulation`); `Engine` combines the simulation, the renderer and a random source |
+| `src/core/` | Parameters (`Params`), built-in presets and palettes plus saved presets (`Library`), `Playlist`, and the text format (`SceneIO`) |
+| `src/ui/` | Win32 helpers: fonts, DPI, input box, colour picker (`UiKit`) |
+| `src/app/` | The interactive window (`AppWindow`), side panel (`ControlPanel`) and screensaver dialog (`ScreensaverDialog`) |
+| `src/saver/` | Screensaver runtime (`Screensaver`) and `.scr` packaging (`SaverPackage`) |
 
 ## The model
 
